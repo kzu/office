@@ -22,10 +22,17 @@ trust: a plugin runs inside CodeAlta with your rights.
 
 - The **Office** button of the title bar, `Office: open` in the search (`Ctrl+P`), or `alta office open` opens the canvas.
 - **Contratar** hires an employee: a name, a provider configured in CodeAlta, one of its models and a reasoning effort, the
-  projects of CodeAlta it works on (none or several), and instructions of your own for it (optional: its role, its style, rules it
-  always follows). It creates a chat of CodeAlta with that name on that model and opens it; with each prompt of that chat, the plugin
-  tells it who it is, its projects, which it works on through sessions of each project, and your instructions. The employee comes in
+  projects of CodeAlta it works on (none or several), and the description of its job (optional: its role, its objectives, the rules
+  that are its alone), and whether it reads the employee handbook (**Leer Manual del Empleado**, on by default). It creates a chat of
+  CodeAlta with that name on that model and opens it; with each prompt of that chat, the plugin tells it who it is, its projects,
+  which it works on through sessions of each project, the handbook when it reads it, then its job description. The employee comes in
   by the front door and walks to the first free desk, with a name tag above its head. Hiring opens the talk with it.
+- **The employee handbook** (*Manual del Empleado*), opened from the hiring form, is one text for all the employees: how the office
+  works and the rules of all. Those who read it get it with each prompt, before their own job description, which wins where they
+  differ; a change counts from their next prompt.
+- **Change the job of an employee**, and whether it reads the handbook, with the badge of its chat panel (blue when it has a job description), or with
+  `alta office job <name or session id> --stdin` (`--clear` removes it; without either, it prints the current one). The next prompt
+  of its chat runs with the new description: CodeAlta starts the chat again with its new instructions and keeps its history.
 - **Sub-agents:** while a session an employee's chat created (or one of theirs) works, a person for it comes in by the front door,
   sits at a free desk of its employee's table (a desk no employee holds) or, when the table is full, stands beside the employee's
   desk, and works there; when its turn is over it gets up and walks out, and it comes back when it works again. It wears a cap and a
@@ -54,7 +61,7 @@ trust: a plugin runs inside CodeAlta with your rights.
   gives light glows: the monitors of the desks in use, the lamps, the coffee machine. The wall clocks tell the time.
 - Drag to move around, the wheel to zoom, **Fit** to see the whole office again.
 - **Walls up**, **Cutaway** and **Walls down** choose how much of the inner walls is drawn; the back walls stay up and the front walls cut.
-- Agents read it with `alta canvas show office` (rooms, desks, staff, who has custom instructions, and the sub-agents at work) and
+- Agents read it with `alta canvas show office` (rooms, desks, staff, who has a job description and who reads the handbook, and the sub-agents at work) and
   `alta office layout` (the whole model, the staff and the sub-agents seen at work, as JSON).
 - `alta office fire <name or session id>` fires an employee: the desk is free again and the chat is archived, with its history
   (`alta session restore <session id>` brings the chat back).
@@ -63,7 +70,7 @@ trust: a plugin runs inside CodeAlta with your rights.
 
 | File | What it does |
 |---|---|
-| `plugin.cs` | The plugin: the model of the office (`OfficeLayout`: rooms, openings, furniture, desks grouped in tables), the staff (`OfficeEmployee`, with its custom instructions, kept between runs), which employees work and which have an answer not read (from the events of their chats), their sub-agents (`OfficeSubAgent`: the sessions under their chats, found from the events, one read of their status each and one list when the plugin starts), the canvas and its calls (`office.get`, `office.watch`, `office.hiring`, `office.hire`, `office.chat.read`, `office.chat.send`, `office.chat.seen`), the title bar button, the `Office: open` command and `alta office`. |
+| `plugin.cs` | The plugin: the model of the office (`OfficeLayout`: rooms, openings, furniture, desks grouped in tables), the staff (`OfficeEmployee`, with its job description and whether it reads the handbook, kept between runs), the employee handbook (`OfficeHandbook`, kept between runs), which employees work and which have an answer not read (from the events of their chats), their sub-agents (`OfficeSubAgent`: the sessions under their chats, found from the events, one read of their status each and one list when the plugin starts), the canvas and its calls (`office.get`, `office.watch`, `office.hiring`, `office.hire`, `office.job`, `office.handbook.read`, `office.handbook.save`, `office.chat.read`, `office.chat.send`, `office.chat.seen`), the title bar button, the `Office: open` command and `alta office`. |
 | `ui/office.js` | The canvas: a React component that runs the frames and handles the view (pan, zoom, walls, labels, the room under the pointer), the keys of the boss (E included) and the clicks on the employees and the things. |
 | `ui/render.js` | The drawing on a `<canvas>`: the ground and the boxes baked into an image once the zoom settles (and again when the sky changes, every two minutes at most); at each frame, that image, then what moves (the actors: the people, the cat, the vacuum, the hands of the clocks, the code on the screens at work, a coffee brewing, an open fridge, the ink on a whiteboard, a plant that shakes) redrawn back to front with the boxes around them in a clipped rectangle, then the particles, the light of the hour (a warm tint, the night's veil and an image of the glows), then the labels, the name tags and the overlays. |
 | `ui/people.js` | The characters, after those of trabajo: their looks (the employees' from their chat and provider, the sub-agents' cap and T-shirt from the maker of their model, the boss's suit and tie), their drawing, the badges of the makers and what they hold (a cup, a book, an apple, a watering can). |
@@ -77,8 +84,9 @@ trust: a plugin runs inside CodeAlta with your rights.
 | `ui/bubbles.js` | The speech bubbles, the notes of the things, the typing dots, the **!** of an answer not read, the **+N** of the sub-agents not shown, and the prompt of E. |
 | `ui/phrases.js` | What people say, in Spanish, after trabajo. |
 | `ui/walk.js` | Where people can walk (a grid blocked by walls and furniture, with the street in front of the door) and the way between two points. |
-| `ui/chat.js` | The panel to talk to an employee: its chat read every few seconds (`office.chat.read`) and the messages sent as yours (`office.chat.send`). |
-| `ui/hire.js` | The hiring form: name, the model chip (`ui/model-chip.js`), the projects, read from CodeAlta, and the custom instructions. |
+| `ui/chat.js` | The panel to talk to an employee: its chat read every few seconds (`office.chat.read`) the messages sent as yours (`office.chat.send`), and the editor of the employee's job description (`office.job`). |
+| `ui/hire.js` | The hiring form: name, the model chip (`ui/model-chip.js`), the projects, read from CodeAlta, the job description, and the tick of the employee handbook with the button that opens it. |
+| `ui/handbook.js` | The window of the employee handbook: the text for all the employees, read and saved (`office.handbook.read`, `office.handbook.save`). |
 | `ui/iso.js` | The geometry: the isometric projection, the scene built from the layout (floors, walls with their windows and doors, furniture as boxes, and paintings on the planes of the scene where boxes are not enough), what lights or moves in it (`fixtures`), and the back-to-front sort. |
 | `ui/art.js` | The paintings of iso.js, after the art of trabajo: planks, tiles, plants, lamps, the wall clock, the screens and what they show, books, posters, the kitchen's sink and microwave. |
 | `ui/sky.js` | The time of day, after trabajo: the sky by the hour, what a window shows, and the light it throws on the floor. |

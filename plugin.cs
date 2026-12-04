@@ -21,12 +21,20 @@ public sealed class OfficePlugin : PluginBase
 {
     private const string CanvasId = "office";
     private const string StaffKey = "staff";
+    private const string HandbookKey = "handbook";
+    private const int MaxHandbook = 8000;   // the handbook goes with every prompt of the employees who read it: two pages at most
 
     private readonly OfficeState _state = new(OfficeLayouts.Default());
 
+    // The employee handbook: one text for all the employees, which those who read it get with each prompt (null: none written).
+    private volatile string? _handbook;
+
     // The staff is kept between the runs of CodeAlta; read once when the plugin starts (a reload starts it again).
     public override async ValueTask InitializeAsync(CancellationToken cancellationToken = default)
-        => _state.Load(await Services.State.ReadJsonAsync<List<OfficeEmployee>>(PluginStateScope.User, StaffKey, cancellationToken) ?? []);
+    {
+        _state.Load(await Services.State.ReadJsonAsync<List<OfficeEmployee>>(PluginStateScope.User, StaffKey, cancellationToken) ?? []);
+        _handbook = (await Services.State.ReadJsonAsync<OfficeHandbook>(PluginStateScope.User, HandbookKey, cancellationToken))?.Text;
+    }
 
     public override IEnumerable<PluginCanvasContribution> GetCanvases()
     {
@@ -44,6 +52,9 @@ public sealed class OfficePlugin : PluginBase
                 canvas.Rpc.Stream<WatchOffice, OfficeSnapshot>("office.watch", (_, cancellationToken) => _state.WatchAsync(cancellationToken));
                 canvas.Rpc.Handle<GetHiring, HiringOptions>("office.hiring", (_, cancellationToken) => ReadHiringOptionsAsync(cancellationToken));
                 canvas.Rpc.Handle<HireRequest, OfficeEmployee>("office.hire", (request, cancellationToken) => HireAsync(request, cancellationToken));
+                canvas.Rpc.Handle<JobRequest, OfficeEmployee>("office.job", (request, cancellationToken) => SetJobAsync(request.SessionId ?? "", request.Text, request.ReadsHandbook, cancellationToken));
+                canvas.Rpc.Handle<GetHandbook, OfficeHandbook>("office.handbook.read", (_, _) => ValueTask.FromResult(new OfficeHandbook(_handbook)));
+                canvas.Rpc.Handle<OfficeHandbook, OfficeHandbook>("office.handbook.save", (request, cancellationToken) => SaveHandbookAsync(request.Text, cancellationToken));
                 canvas.Rpc.Handle<ChatRequest, ChatView>("office.chat.read", (request, cancellationToken) => ReadChatAsync(request.SessionId, cancellationToken));
                 canvas.Rpc.Handle<ChatSendRequest, ChatView>("office.chat.send", (request, cancellationToken) => SendChatAsync(request, cancellationToken));
                 canvas.Rpc.Handle<ChatRequest, bool>("office.chat.seen", (request, _) => ValueTask.FromResult(request.SessionId is { } id && _state.Seen(id)));
@@ -187,25 +198,50 @@ public sealed class OfficePlugin : PluginBase
             || session.TryGetProperty("queuedPromptCount", out var queued) && queued.TryGetInt32(out var count) && count > 0;
 
     // The chat of an employee is told who it is and the projects it works on, with each prompt: its history can stay empty.
+    // Every other session, its sub-agents included, gets null: CodeAlta then adds nothing, so their instructions are those they have
+    // without the plugin, and they are never attached again because of it. The text depends on the employee and the handbook only
+    // (nothing that changes from one prompt to the next), so an employee's chat is attached again only when the boss changes them.
     public override IEnumerable<PluginSystemPromptContribution> GetSystemPromptContributions()
     {
         yield return Prompt.Dynamic(PluginPromptChannel.Developer, (context, _) =>
             new ValueTask<string?>(context.SessionId is { } sessionId && _state.EmployeeOf(sessionId) is { } employee ? Briefing(employee) : null));
     }
 
-    // Who the employee is and its projects, then the instructions the boss gave it when hiring it, if any.
-    private static string Briefing(OfficeEmployee employee)
-        => string.IsNullOrWhiteSpace(employee.Instructions)
-            ? Job(employee)
+    // Who the employee is and its projects, then the employee handbook when it reads it, then the description of its job the boss
+    // wrote, if any: the rules of all, then its own. The boss changes them when they want: the next prompt of the chat runs with the
+    // new ones (CodeAlta attaches the chat again when its instructions change).
+    private string Briefing(OfficeEmployee employee)
+    {
+        var briefing = Job(employee);
+        if (employee.ReadsHandbook && _handbook is { } handbook)
+        {
+            briefing = $"""
+                {briefing}
+
+                ## The employee handbook
+
+                Your boss wrote this handbook for all the employees of the office: how the office works, and the rules of all. Follow it
+                in all your work, unless your job description or a task of your boss says otherwise. Your boss changes it when they
+                want: this is the current one, and it replaces any earlier one in this chat.
+
+                {handbook}
+                """;
+        }
+
+        return string.IsNullOrWhiteSpace(employee.Instructions)
+            ? briefing
             : $"""
-                {Job(employee)}
+                {briefing}
 
-                ## Your boss's instructions for you
+                ## Your job description
 
-                Your boss gave you these instructions when hiring you. Follow them in all your work, unless a task of your boss says otherwise:
+                Your boss wrote this description of your job: your role, your objectives and the rules that are yours. Follow it in all
+                your work, unless a task of your boss says otherwise. Your boss changes it when they want: this is the current one, and it
+                replaces any earlier one in this chat.
 
                 {employee.Instructions.Trim()}
                 """;
+    }
 
     private static string Job(OfficeEmployee employee)
     {
@@ -295,17 +331,53 @@ public sealed class OfficePlugin : PluginBase
             }
         });
 
+        var job = new AltaCommand("job", "Prints the job description of an employee, by name or session id; with --stdin, replaces it; with --clear, removes it. The next prompt of its chat runs with the new one.")
+        {
+            new CommandUsage("Usage: {NAME} <name or session id> [--stdin | --clear]"),
+            new HelpOption(),
+        };
+        var holder = "";
+        bool replace = false, clear = false;
+        job.Add("<employee>", "The name or the session id of the employee.", value => holder = value?.Trim() ?? "");
+        job.Add("stdin", "Read the new job description from stdin.", value => replace = value is not null);
+        job.Add("clear", "Remove the job description.", value => clear = value is not null);
+        job.Add(async (_, _) =>
+        {
+            try
+            {
+                if (replace && clear) throw new PluginRpcException("usage", "Give --stdin or --clear, not both.");
+                var employee = replace || clear
+                    ? await SetJobAsync(holder, clear ? null : await context.Stdin.ReadToEndAsync(context.CancellationToken), readsHandbook: null, context.CancellationToken)
+                    : _state.Find(holder) ?? throw new PluginRpcException("unknown_employee", $"No employee of the office is named '{holder}'.");
+                context.Stdout.WriteLine(JsonSerializer.Serialize(new { type = "alta.office.job", name = employee.Name, sessionId = employee.SessionId, job = employee.Instructions }, OfficeJson.Options));
+                return 0;
+            }
+            catch (PluginRpcException failure)
+            {
+                context.Stdout.WriteLine(JsonSerializer.Serialize(new { type = "alta.error", code = failure.Code, message = failure.Message }, OfficeJson.Options));
+                return 1;
+            }
+        });
+
         var root = new AltaCommand("office", "Office commands.") { new CommandUsage(), new HelpOption() };
         root.Add(open);
         root.Add(layout);
         root.Add(fire);
+        root.Add(job);
         return root;
     }
 
     // ---- Hiring ------------------------------------------------------------------------------------------------------------
     // An employee is a chat of CodeAlta (a global session) on the model the user chose, and a desk of the office.
 
-    private const int MaxInstructions = 4000;   // the instructions go with every prompt of the chat: a page at most
+    private const int MaxJob = 4000;   // the job description goes with every prompt of the chat: a page at most
+
+    // A job description as it is kept: trimmed, null when empty.
+    private static string? JobOf(string? text)
+    {
+        var job = string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+        return job?.Length > MaxJob ? throw new PluginRpcException("invalid_job", $"The job description has {MaxJob} characters at most.") : job;
+    }
 
     // The providers configured in CodeAlta, each with its models and the efforts of each model.
     private async ValueTask<HiringOptions> ReadHiringOptionsAsync(CancellationToken cancellationToken)
@@ -363,8 +435,7 @@ public sealed class OfficePlugin : PluginBase
         var wanted = request.ProjectIds ?? [];
         var projects = wanted.Count == 0 ? [] : (await ReadProjectsAsync(cancellationToken)).Where(project => wanted.Contains(project.Id)).ToList();
         if (projects.Count != wanted.Distinct().Count()) throw new PluginRpcException("unknown_project", "A chosen project is no longer a project of CodeAlta.");
-        var instructions = string.IsNullOrWhiteSpace(request.Instructions) ? null : request.Instructions.Trim();
-        if (instructions?.Length > MaxInstructions) throw new PluginRpcException("invalid_instructions", $"The instructions have {MaxInstructions} characters at most.");
+        var job = JobOf(request.Instructions);
 
         List<string> args = ["session", "create", "--global", "--title", name, "--provider", request.Provider, "--model", request.Model];
         if (!string.IsNullOrWhiteSpace(request.Effort)) args.AddRange(["--reasoning", request.Effort]);
@@ -377,9 +448,28 @@ public sealed class OfficePlugin : PluginBase
         }
 
         var employee = _state.Hire(new OfficeEmployee(name, sessionId, "", request.Provider, request.Model, string.IsNullOrWhiteSpace(request.Effort) ? null : request.Effort,
-            DateTimeOffset.UtcNow, projects, instructions));
+            DateTimeOffset.UtcNow, projects, job, request.ReadsHandbook ?? true));
         await Services.State.WriteJsonAsync(PluginStateScope.User, StaffKey, _state.Read().Staff, cancellationToken);
         return employee;
+    }
+
+    // The boss rewrites the job description of an employee (null removes it), and says whether it reads the handbook (null: as before).
+    private async ValueTask<OfficeEmployee> SetJobAsync(string who, string? text, bool? readsHandbook, CancellationToken cancellationToken)
+    {
+        var job = JobOf(text);
+        var employee = _state.SetJob(who, job, readsHandbook) ?? throw new PluginRpcException("unknown_employee", $"No employee of the office is named '{who}'.");
+        await Services.State.WriteJsonAsync(PluginStateScope.User, StaffKey, _state.Read().Staff, cancellationToken);
+        return employee;
+    }
+
+    // The boss rewrites the employee handbook (empty removes it): the employees who read it get the new one with their next prompt.
+    private async ValueTask<OfficeHandbook> SaveHandbookAsync(string? text, CancellationToken cancellationToken)
+    {
+        var handbook = string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+        if (handbook?.Length > MaxHandbook) throw new PluginRpcException("invalid_handbook", $"The employee handbook has {MaxHandbook} characters at most.");
+        await Services.State.WriteJsonAsync(PluginStateScope.User, HandbookKey, new OfficeHandbook(handbook), cancellationToken);
+        _handbook = handbook;
+        return new OfficeHandbook(handbook);
     }
 
     // Firing: the employee leaves the office and its chat is archived; its history stays, and `alta session restore` brings it back.
@@ -481,6 +571,14 @@ public sealed class OfficePlugin : PluginBase
 
     public sealed record ChatSendRequest(string? SessionId, string? Text);
 
+    /// <summary>A new job description for an employee (empty removes it), and whether it reads the handbook (null: as before).</summary>
+    public sealed record JobRequest(string? SessionId, string? Text, bool? ReadsHandbook = null);
+
+    public sealed record GetHandbook;
+
+    /// <summary>The employee handbook: one text for all the employees; null when none is written.</summary>
+    public sealed record OfficeHandbook(string? Text);
+
     /// <summary>The chat of an employee: its messages, and whether the employee is working on a prompt.</summary>
     public sealed record ChatView(IReadOnlyList<ChatMessage> Messages, bool Running);
 
@@ -505,7 +603,8 @@ public sealed class OfficePlugin : PluginBase
     /// A hire asked by the form. <paramref name="Effort"/> empty keeps the default effort of the model; <paramref name="ProjectIds"/> are
     /// the projects of CodeAlta assigned to the employee, none or several.
     /// </summary>
-    public sealed record HireRequest(string? Name, string? Provider, string? Model, string? Effort, IReadOnlyList<string>? ProjectIds, string? Instructions = null);
+    public sealed record HireRequest(string? Name, string? Provider, string? Model, string? Effort, IReadOnlyList<string>? ProjectIds, string? Instructions = null,
+        bool? ReadsHandbook = null);
 
     /// <summary>
     /// What the canvas draws: the layout, who sits where, and the revision that changes with them; which employees work
@@ -704,6 +803,23 @@ public sealed class OfficePlugin : PluginBase
             }
         }
 
+        // The job description of an employee, by session id or name, changed, and whether it reads the handbook (null: as before);
+        // null when there is no such employee.
+        public OfficeEmployee? SetJob(string who, string? job, bool? readsHandbook)
+        {
+            lock (_gate)
+            {
+                var index = _staff.FindIndex(employee => employee.SessionId == who);
+                if (index < 0) index = _staff.FindIndex(employee => string.Equals(employee.Name, who, StringComparison.CurrentCultureIgnoreCase));
+                if (index < 0) return null;
+                var employee = _staff[index] with { Instructions = job, ReadsHandbook = readsHandbook ?? _staff[index].ReadsHandbook };
+                _staff = [.. _staff.Select((other, at) => at == index ? employee : other)];
+                _revision++;
+                Publish();
+                return employee;
+            }
+        }
+
         // The employee takes the first free desk, whatever desk it was given.
         public OfficeEmployee Hire(OfficeEmployee hired)
         {
@@ -752,7 +868,7 @@ public sealed class OfficePlugin : PluginBase
                 foreach (var employee in snapshot.Staff)
                 {
                     var projects = employee.Projects is { Count: > 0 } list ? string.Join(", ", list.Select(project => project.Name)) : "no project";
-                    var instructions = string.IsNullOrWhiteSpace(employee.Instructions) ? "" : ", with custom instructions";
+                    var instructions = (string.IsNullOrWhiteSpace(employee.Instructions) ? "" : ", with a job description") + (employee.ReadsHandbook ? ", reads the handbook" : "");
                     text.Append($"- **{employee.Name}** at `{employee.DeskId}`: {employee.Provider}:{employee.Model}{(employee.Effort is null ? "" : "@" + employee.Effort)}, {projects}{instructions}, session `{employee.SessionId}`\n");
                 }
             }
@@ -826,12 +942,13 @@ public sealed record OfficeDesk(string Id, string Room, double X, double Y, doub
 
 /// <summary>
 /// An employee: a chat of CodeAlta (<paramref name="SessionId"/>, a global session titled with the name) on a model, sitting at a desk,
-/// the projects of CodeAlta it works on (null for an employee saved before projects were assigned: none), and the instructions the
-/// boss gave it when hiring it (null: none, also for an employee saved before there were any).
+/// the projects of CodeAlta it works on (null for an employee saved before projects were assigned: none), and the description of its
+/// job the boss wrote, when hiring it or since (<paramref name="Instructions"/>; null: none, also for an employee saved before there were any),
+/// and whether it reads the employee handbook (true also for an employee saved before there was one).
 /// <paramref name="Effort"/> is null when the model keeps its default reasoning effort.
 /// </summary>
 public sealed record OfficeEmployee(string Name, string SessionId, string DeskId, string Provider, string Model, string? Effort, DateTimeOffset HiredAt,
-    IReadOnlyList<OfficeProject>? Projects = null, string? Instructions = null);
+    IReadOnlyList<OfficeProject>? Projects = null, string? Instructions = null, bool ReadsHandbook = true);
 
 /// <summary>
 /// A sub-agent of an employee: a session its chat created, or one of theirs (<paramref name="EmployeeId"/> is the session of that

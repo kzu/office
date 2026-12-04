@@ -1,11 +1,54 @@
 // Talking to an employee in the office: a panel beside the office with what was said in its chat, and a box to write to it. The
 // messages are sent as the boss's own (the user's), queued when the employee is still working on the previous one; the summaries the
-// employee's sub-agents sent it show folded. The chat is read again every few seconds, more often while the employee works.
+// employee's sub-agents sent it show folded. The chat is read again every few seconds, more often while the employee works. The badge
+// of the header opens the description of its job, which the boss rewrites there: the next prompt of the chat runs with the new one.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Button, Card, Classes, Spinner, TextArea } from "@blueprintjs/core";
+import { Button, Card, Checkbox, Classes, Spinner, TextArea } from "@blueprintjs/core";
 import { Markdown, html, useAlta, useRpc, useTheme } from "codealta";
 
 const POLL_WORKING = 1500, POLL_IDLE = 5000;
+const MAX_JOB = 4000;   // as plugin.cs takes it
+
+// The job description of the employee, to rewrite (empty removes it), and whether it reads the employee handbook.
+function JobEditor({ employee, onDone }) {
+    const alta = useAlta();
+    const current = employee.instructions ?? "";
+    const reads = employee.readsHandbook ?? true;
+    const [text, setText] = useState(current);
+    const [readsHandbook, setReadsHandbook] = useState(reads);
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState(null);
+
+    const save = async () => {
+        setSaving(true);
+        setError(null);
+        try {
+            await alta.rpc.invoke("office.job", { sessionId: employee.sessionId, text: text.trim() || null, readsHandbook }, { signal: alta.closed });
+            alta.host.notify(`El puesto de ${employee.name} cambió: su próximo mensaje ya lo usa.`, { tone: "success" });
+            onDone();
+        } catch (failure) {
+            setError(failure?.message ?? String(failure));
+            setSaving(false);
+        }
+    };
+
+    return html`
+        <div style=${{ padding: "10px 12px", borderBottom: "1px solid rgba(128,128,128,0.25)" }}>
+            <div style=${{ fontWeight: 600, marginBottom: 2 }}>Descripción del puesto</div>
+            <div className="alta-muted" style=${{ fontSize: 12, marginBottom: 6 }}>Su rol, sus objetivos y las reglas que son solo suyas. Va con cada mensaje de su chat.</div>
+            <${TextArea} fill autoFocus rows=${6} maxLength=${MAX_JOB} value=${text} style=${{ resize: "vertical", fontFamily: "inherit" }}
+                placeholder="Ej.: Eres la responsable de QA: antes de dar algo por terminado, pide que se prueben los cambios."
+                onChange=${e => setText(e.target.value)} />
+            <${Checkbox} checked=${readsHandbook} onChange=${() => setReadsHandbook(!readsHandbook)} style=${{ margin: "8px 0 0" }}
+                label="Leer Manual del Empleado" />
+            ${error && html`<div style=${{ color: "#e5484d", fontSize: 12, marginTop: 6 }}>${error}</div>`}
+            <div style=${{ display: "flex", alignItems: "center", gap: 8, marginTop: 8 }}>
+                <span className="alta-muted" style=${{ flex: 1, fontSize: 12 }}>${text.length} / ${MAX_JOB}</span>
+                <${Button} size="small" text="Cancelar" onClick=${onDone} />
+                <${Button} size="small" intent="primary" text="Guardar" loading=${saving} disabled=${text.trim() === current && readsHandbook === reads} onClick=${save} />
+            </div>
+        </div>`;
+}
 
 export default function ChatPanel({ employee, look, onClose, onWorking, onTalk }) {
     const alta = useAlta();
@@ -15,6 +58,7 @@ export default function ChatPanel({ employee, look, onClose, onWorking, onTalk }
     const [draft, setDraft] = useState("");
     const [pending, setPending] = useState(null);   // the text being sent, shown until the chat has it
     const [error, setError] = useState(null);
+    const [editingJob, setEditingJob] = useState(false);
     const list = useRef(null);
 
     const messages = chat.data?.messages ?? [];
@@ -91,9 +135,12 @@ export default function ChatPanel({ employee, look, onClose, onWorking, onTalk }
                         ${employee.projects?.length ? ` · ${employee.projects.map(p => p.name).join(", ")}` : ""}
                     </div>
                 </div>
+                <${Button} variant="minimal" size="small" icon="id-number" active=${editingJob} intent=${employee.instructions ? "primary" : "none"}
+                    title=${employee.instructions ? "Descripción del puesto" : "Sin descripción del puesto: escribir una"} onClick=${() => setEditingJob(!editingJob)} />
                 <${Button} variant="minimal" size="small" icon="share" title="Abrir en CodeAlta" onClick=${() => alta.host.openSession(employee.sessionId)} />
                 <${Button} variant="minimal" size="small" icon="cross" title="Cerrar" onClick=${onClose} />
             </div>
+            ${editingJob && html`<${JobEditor} employee=${employee} onDone=${() => setEditingJob(false)} />`}
             <div ref=${list} style=${{ flex: 1, overflowY: "auto", padding: "8px 12px" }}>
                 ${chat.loading && !chat.data ? html`<${Spinner} size=${20} />` : null}
                 ${chat.error && !chat.data ? html`<div className="alta-muted">No se pudo leer el chat: ${chat.error.message}</div>` : null}

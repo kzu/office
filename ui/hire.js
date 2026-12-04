@@ -1,13 +1,15 @@
 // The hiring form: a name, the model chip (a provider configured in CodeAlta, one of its models and a reasoning effort) and the
-// projects of CodeAlta the employee works on, none or several, and instructions of the boss for it (optional). Hiring creates a chat
-// of CodeAlta (a global session titled with the name) on that model, and the employee takes a free desk of the office. The plugin
-// tells the chat its projects and its instructions with each prompt.
+// projects of CodeAlta the employee works on, none or several, and the description of its job (optional; the boss changes it later
+// from its chat panel). Hiring creates a chat of CodeAlta (a global session titled with the name) on that model, and the employee takes
+// a free desk of the office. The plugin tells the chat its projects and its job description with each prompt, and the employee
+// handbook when its tick is on; the handbook, one for all the employees, opens from here to read or change.
 import { useState } from "react";
 import { Button, Callout, Checkbox, Classes, Dialog, DialogBody, DialogFooter, FormGroup, InputGroup, Spinner, TextArea } from "@blueprintjs/core";
 import { html, useAlta, useRpc, useTheme } from "codealta";
 import ModelChip, { startingEffort } from "./model-chip.js";
+import HandbookDialog from "./handbook.js";
 
-const MAX_INSTRUCTIONS = 4000;   // as plugin.cs takes them
+const MAX_JOB = 4000;   // as plugin.cs takes it
 
 // The projects of CodeAlta, each with a box to tick: none, one or several. A filter by name or folder when there are many.
 function ProjectPicker({ projects, selected, onChange }) {
@@ -40,6 +42,8 @@ export default function HireDialog({ onClose, onHired }) {
     const [choice, setChoice] = useState(null);   // { providerId, modelId, effort }; null until the user picks one
     const [projectIds, setProjectIds] = useState([]);
     const [instructions, setInstructions] = useState("");
+    const [readsHandbook, setReadsHandbook] = useState(true);
+    const [handbookOpen, setHandbookOpen] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState(null);
 
@@ -59,7 +63,7 @@ export default function HireDialog({ onClose, onHired }) {
         setError(null);
         try {
             const employee = await alta.rpc.invoke("office.hire",
-                { name: name.trim(), provider: value.providerId, model: value.modelId, effort: value.effort, projectIds, instructions: instructions.trim() || null }, { signal: alta.closed });
+                { name: name.trim(), provider: value.providerId, model: value.modelId, effort: value.effort, projectIds, instructions: instructions.trim() || null, readsHandbook }, { signal: alta.closed });
             alta.host.notify(`${employee.name} trabaja ahora en la oficina.`, { tone: "success" });
             onHired?.(employee);
             onClose();
@@ -88,12 +92,17 @@ export default function HireDialog({ onClose, onHired }) {
                         : `${projectIds.length} ${projectIds.length === 1 ? "proyecto" : "proyectos"}: los trabaja con sesiones de cada uno.`}>
                         <${ProjectPicker} projects=${hiring.data?.projects ?? []} selected=${projectIds} onChange=${setProjectIds} />
                     <//>
-                    <${FormGroup} label="Instrucciones" labelInfo="(opcional)" labelFor="office-hire-instructions"
-                        helperText="Su rol, su estilo, las reglas que siga siempre: se le dan con cada mensaje.">
-                        <${TextArea} id="office-hire-instructions" fill rows=${4} maxLength=${MAX_INSTRUCTIONS} value=${instructions}
+                    <${FormGroup} label="Descripción del puesto" labelInfo="(opcional)" labelFor="office-hire-job"
+                        helperText="Su rol, sus objetivos y las reglas que son solo suyas: van con cada mensaje. Se cambia después desde su chat.">
+                        <${TextArea} id="office-hire-job" fill rows=${4} maxLength=${MAX_JOB} value=${instructions}
                             placeholder="Ej.: Eres la responsable de QA: antes de dar algo por terminado, pide que se prueben los cambios."
                             onChange=${e => setInstructions(e.target.value)} style=${{ resize: "vertical", minHeight: 72 }} />
                     <//>
+                    <div style=${{ display: "flex", alignItems: "center", gap: 8, marginBottom: 15 }}>
+                        <${Checkbox} checked=${readsHandbook} onChange=${() => setReadsHandbook(!readsHandbook)} style=${{ margin: 0 }}
+                            label="Leer Manual del Empleado" />
+                        <${Button} variant="minimal" size="small" icon="manual" text="Ver o editar el manual" onClick=${() => setHandbookOpen(true)} />
+                    </div>
                     ${error && html`<${Callout} intent="danger">${error}<//>`}`;
 
     return html`
@@ -102,5 +111,6 @@ export default function HireDialog({ onClose, onHired }) {
             <${DialogFooter} actions=${html`
                 <${Button} text="Cancelar" onClick=${onClose} />
                 <${Button} intent="primary" text="Contratar" loading=${busy} disabled=${!name.trim() || !value.modelId} onClick=${submit} />`} />
+            ${handbookOpen && html`<${HandbookDialog} onClose=${() => setHandbookOpen(false)} />`}
         <//>`;
 }

@@ -2,33 +2,38 @@
 //
 // The plugin sends the office with `office.get` and then `office.watch`; this component only draws it. iso.js builds the scene (floors,
 // rugs, walls and furniture as boxes sorted back to front); this file draws it as SVG and handles the view: drag to pan, the wheel to
-// zoom, the walls up, cut away or down, and the room under the pointer.
+// zoom, the walls up, cut away or down, and the room under the pointer. **Contratar** (hire.js) adds an employee: a chat of CodeAlta
+// at a free desk, with its name tag above the chair; a click on the desk opens the chat.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, ButtonGroup, Callout, Tag } from "@blueprintjs/core";
-import { html, useRpc, useStream, useTheme, useVisible } from "codealta";
-import { TILE_H, TILE_W, WALL_MODES, boxPolygons, buildScene, foliageCircles, project, roomAtPoint, unproject } from "./iso.js";
+import { html, useAlta, useRpc, useStream, useTheme, useVisible } from "codealta";
+import { TILE_H, TILE_W, WALL_MODES, boxPolygons, buildScene, deskAtPoint, foliageCircles, project, roomAtPoint, unproject } from "./iso.js";
+import HireDialog from "./hire.js";
 
 const MIN_SCALE = 0.35, MAX_SCALE = 3;
 const WALL_LABELS = { up: "Walls up", cutaway: "Cutaway", down: "Walls down" };
 
 export default function Office() {
+    const alta = useAlta();
     const theme = useTheme();
     useVisible();   // a hidden tab pauses the stream below; read before any early return
     const first = useRpc("office.get");
     const live = useStream("office.watch");
     const snapshot = live.latest ?? first.data;
     const layout = snapshot?.layout;
+    const staff = snapshot?.staff ?? [];
 
     const [wallMode, setWallMode] = useState("cutaway");
     const [labels, setLabels] = useState(true);
     const [hover, setHover] = useState(null);
+    const [hiring, setHiring] = useState(false);
     const root = useRef(null);
     const height = useFillHeight(root);
     const frame = useRef(null);
     const size = useSize(frame);
     const [view, setView] = useState(null);   // { scale, tx, ty }; null until fitted to the frame
 
-    const scene = useMemo(() => (layout ? buildScene(layout, wallMode) : null), [layout, wallMode]);
+    const scene = useMemo(() => (layout ? buildScene(layout, wallMode, staff) : null), [layout, wallMode, snapshot?.revision]);
     const fitted = useMemo(() => (scene && size ? fit(scene.bounds, size) : null), [scene, size]);
     const current = view ?? fitted;
 
@@ -53,23 +58,34 @@ export default function Office() {
     const onPointerDown = (event) => {
         if (event.button !== 0 || !current) return;
         event.currentTarget.setPointerCapture(event.pointerId);
-        drag.current = { x: event.clientX, y: event.clientY, start: current };
+        drag.current = { x: event.clientX, y: event.clientY, start: current, moved: false };
     };
     const onPointerMove = (event) => {
         if (drag.current) {
             const { x, y, start } = drag.current;
-            setView({ ...start, tx: start.tx + event.clientX - x, ty: start.ty + event.clientY - y });
+            if (Math.abs(event.clientX - x) + Math.abs(event.clientY - y) > 4) drag.current.moved = true;
+            if (drag.current.moved) setView({ ...start, tx: start.tx + event.clientX - x, ty: start.ty + event.clientY - y });
             return;
         }
         if (!current) return;
         const [wx, wy] = toWorld(event);
         const room = roomAtPoint(layout, wx, wy);
         const tile = room ? { x: Math.floor(wx), y: Math.floor(wy) } : null;
-        setHover(previous => (previous?.room === room && previous?.tile?.x === tile?.x && previous?.tile?.y === tile?.y ? previous : { room, tile }));
+        const desk = deskAtPoint(layout, wx, wy);
+        const employee = (desk && staff.find(e => e.deskId === desk.id)) ?? null;
+        setHover(previous => (previous?.room === room && previous?.tile?.x === tile?.x && previous?.tile?.y === tile?.y && previous?.employee === employee
+            ? previous : { room, tile, employee }));
     };
+    // A click that did not drag opens the chat of the employee at the desk under the pointer.
     const onPointerUp = (event) => {
+        const click = drag.current && !drag.current.moved;
         drag.current = null;
         event.currentTarget.releasePointerCapture?.(event.pointerId);
+        if (!click || !current) return;
+        const [wx, wy] = toWorld(event);
+        const desk = deskAtPoint(layout, wx, wy);
+        const employee = desk && staff.find(e => e.deskId === desk.id);
+        if (employee) alta.host.openSession(employee.sessionId);
     };
 
     const highlight = current && hover?.tile && (() => {
@@ -87,8 +103,12 @@ export default function Office() {
                 <strong>${layout.name}</strong>
                 <${Tag} minimal round>${layout.desks.length} desks<//>
                 <${Tag} minimal round>${layout.rooms.length} rooms<//>
+                <${Tag} minimal round>${staff.length} ${staff.length === 1 ? "employee" : "employees"}<//>
                 <span style=${{ flex: 1 }} />
-                ${hover?.room && html`<span className="alta-muted">${hover.room.name} · ${hover.tile.x}, ${hover.tile.y}</span>`}
+                ${hover?.employee
+                    ? html`<span className="alta-muted">${hover.employee.name} · ${hover.employee.provider}:${hover.employee.model}${hover.employee.effort ? "@" + hover.employee.effort : ""} · click to open the chat</span>`
+                    : hover?.room && html`<span className="alta-muted">${hover.room.name} · ${hover.tile.x}, ${hover.tile.y}</span>`}
+                <${Button} size="small" intent="primary" icon="new-person" onClick=${() => setHiring(true)}>Contratar<//>
                 <${ButtonGroup}>
                     ${WALL_MODES.map(mode => html`<${Button} key=${mode} size="small" active=${wallMode === mode} onClick=${() => setWallMode(mode)}>${WALL_LABELS[mode]}<//>`)}
                 <//>
@@ -96,7 +116,7 @@ export default function Office() {
                 <${Button} size="small" icon="zoom-to-fit" onClick=${() => setView(null)}>Fit<//>
             </div>
             <div ref=${frame}
-                style=${{ flex: 1, position: "relative", overflow: "hidden", cursor: drag.current ? "grabbing" : "grab", background: theme.surface, touchAction: "none" }}
+                style=${{ flex: 1, position: "relative", overflow: "hidden", cursor: hover?.employee ? "pointer" : drag.current ? "grabbing" : "grab", background: theme.surface, touchAction: "none" }}
                 onPointerDown=${onPointerDown} onPointerMove=${onPointerMove} onPointerUp=${onPointerUp} onPointerLeave=${() => setHover(null)}>
                 <svg width="100%" height="100%" style=${{ position: "absolute", inset: 0, display: "block" }} role="img" aria-label=${`Isometric plan of ${layout.name}`}>
                     ${current && html`<g transform=${`translate(${current.tx} ${current.ty}) scale(${current.scale})`}>
@@ -105,21 +125,38 @@ export default function Office() {
                         ${labels && scene.labels.map(label => html`
                             <text key=${label.key} x=${label.x} y=${label.y} textAnchor="middle" dominantBaseline="middle" pointerEvents="none"
                                 style=${{ font: `600 ${13 / Math.max(current.scale, 0.6)}px ${theme.fontFamily}`, fill: textColor, stroke: halo, strokeWidth: 3 / Math.max(current.scale, 0.6), paintOrder: "stroke" }}>${label.text}</text>`)}
+                        ${scene.tags.map(tag => nameTag(tag, current.scale, theme))}
                     </g>`}
                 </svg>
             </div>
+            ${hiring && html`<${HireDialog} onClose=${() => setHiring(false)} />`}
         </div>`;
 }
 
-// The SVG of a scene: floor tiles, then what lies on the floor, then the boxes from the back to the front.
+// The name tag of an employee: a white pill with the name, the same size on the screen at every zoom.
+function nameTag(tag, scale, theme) {
+    const k = 1 / Math.max(scale, 0.6), size = 11 * k, width = (tag.text.length * 6.6 + 16) * k, height = 18 * k;
+    return html`
+        <g key=${tag.key} pointerEvents="none">
+            <rect x=${tag.x - width / 2} y=${tag.y - height / 2} width=${width} height=${height} rx=${height / 2} fill="#ffffff" stroke="rgba(43,45,66,0.25)" strokeWidth=${k} />
+            <text x=${tag.x} y=${tag.y} textAnchor="middle" dominantBaseline="central" style=${{ font: `700 ${size}px ${theme.fontFamily}`, fill: "#2b2d42" }}>${tag.text}</text>
+        </g>`;
+}
+
+// The SVG of a scene: the edge of the floor slab, the floor, then what lies on the floor (rugs, shadows), then the boxes from the back
+// to the front. Shapes have no outline: a thin stroke of their own color closes the seams between opaque shapes, and a stroke of
+// another color is a line drawn on purpose (the grout of tiles, the border of a rug).
 function draw(scene) {
+    const seam = fill => (fill.startsWith("#") ? fill : "none");   // a translucent shape would darken along its own seam
+    const polygon = (key, p, width) => html`<polygon key=${key} points=${p.points} fill=${p.fill} stroke=${p.stroke ?? seam(p.fill)} strokeWidth=${p.stroke ? width : 0.5} strokeLinejoin="round" />`;
     return html`
         <g>
-            ${scene.floors.map(tile => html`<polygon key=${tile.key} points=${tile.points} fill=${tile.fill} stroke=${tile.fill} strokeWidth="0.6" />`)}
-            ${scene.flats.map(flat => html`<polygon key=${flat.key} points=${flat.points} fill=${flat.fill} stroke=${flat.stroke ?? "none"} strokeWidth="1.2" />`)}
+            ${scene.slab.map(p => polygon(p.key, p, 0.5))}
+            ${scene.floors.map(tile => polygon(tile.key, tile, 0.6))}
+            ${scene.flats.map(flat => polygon(flat.key, flat, 1.2))}
             ${scene.items.map(item => item.foliage
-                ? html`<g key=${item.key}>${foliageCircles(item).map(c => html`<circle key=${c.key} cx=${c.cx} cy=${c.cy} r=${c.r} fill=${c.fill} stroke="rgba(0,0,0,0.12)" strokeWidth="0.8" />`)}</g>`
-                : html`<g key=${item.key}>${boxPolygons(item).map((p, i) => html`<polygon key=${i} points=${p.points} fill=${p.fill} stroke=${p.stroke ?? "rgba(0,0,0,0.18)"} strokeWidth=${p.stroke ? 1.2 : 0.5} strokeLinejoin="round" />`)}</g>`)}
+                ? html`<g key=${item.key}>${foliageCircles(item).map(c => html`<circle key=${c.key} cx=${c.cx} cy=${c.cy} r=${c.r} fill=${c.fill} />`)}</g>`
+                : html`<g key=${item.key}>${boxPolygons(item).map((p, i) => polygon(i, p, 1))}</g>`)}
         </g>`;
 }
 

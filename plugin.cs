@@ -19,8 +19,13 @@ using AltaCommand = XenoAtom.CommandLine.Command;
 public sealed class OfficePlugin : PluginBase
 {
     private const string CanvasId = "office";
+    private const string StaffKey = "staff";
 
     private readonly OfficeState _state = new(OfficeLayouts.Default());
+
+    // The staff is kept between the runs of CodeAlta; read once when the plugin starts (a reload starts it again).
+    public override async ValueTask InitializeAsync(CancellationToken cancellationToken = default)
+        => _state.Load(await Services.State.ReadJsonAsync<List<OfficeEmployee>>(PluginStateScope.User, StaffKey, cancellationToken) ?? []);
 
     public override IEnumerable<PluginCanvasContribution> GetCanvases()
     {
@@ -36,6 +41,8 @@ public sealed class OfficePlugin : PluginBase
                 // The calls of ui/office.js, registered before the view is returned.
                 canvas.Rpc.Handle<GetOffice, OfficeSnapshot>("office.get", (_, _) => ValueTask.FromResult(_state.Read()));
                 canvas.Rpc.Stream<WatchOffice, OfficeSnapshot>("office.watch", (_, cancellationToken) => _state.WatchAsync(cancellationToken));
+                canvas.Rpc.Handle<GetHiring, HiringOptions>("office.hiring", (_, cancellationToken) => ReadHiringOptionsAsync(cancellationToken));
+                canvas.Rpc.Handle<HireRequest, OfficeEmployee>("office.hire", (request, cancellationToken) => HireAsync(request, cancellationToken));
 
                 var view = PluginCanvasView.Html("<p class=\"alta-muted\">Opening the office…</p>") with { Script = PluginScript.File("ui/office.js"), Title = "Office" };
                 return ValueTask.FromResult(view);
@@ -58,6 +65,55 @@ public sealed class OfficePlugin : PluginBase
         }) with { Label = "Office: open" };
     }
 
+    // The chat of an employee is told who it is and the projects it works on, with each prompt: its history can stay empty.
+    public override IEnumerable<PluginSystemPromptContribution> GetSystemPromptContributions()
+    {
+        yield return Prompt.Dynamic(PluginPromptChannel.Developer, (context, _) =>
+            new ValueTask<string?>(context.SessionId is { } sessionId && _state.EmployeeOf(sessionId) is { } employee ? Briefing(employee) : null));
+    }
+
+    private static string Briefing(OfficeEmployee employee)
+    {
+        var projects = employee.Projects ?? [];
+        if (projects.Count == 0)
+        {
+            return $"""
+                # Your job
+
+                You are {employee.Name}, an employee of the office (the Office plugin of CodeAlta). The user is your boss.
+
+                No project of CodeAlta is assigned to you: you work in this chat, on what your boss asks.
+                """;
+        }
+
+        var list = string.Join('\n', projects.Select(project => $"- **{project.Name}**: `{project.Path}` (project id `{project.Id}`)"));
+        return $"""
+            # Your job
+
+            You are {employee.Name}, an employee of the office (the Office plugin of CodeAlta). The user is your boss: the prompts
+            of this chat are the tasks your boss gives you.
+
+            These projects of CodeAlta are assigned to you:
+
+            {list}
+
+            You lead the work and your sub-agents do it. You do not read, change, build or test the files of these projects yourself:
+
+            1. When your boss gives you a task, find which of your projects it is about, and split it into parts when it has several
+               independent ones. Ask your boss only when you cannot tell which project or what is wanted.
+            2. For each part, create a sub-agent in its project: `alta session create --project <project id> --title "<the part in
+               a few words>"`, then `alta session send <session id> --stdin` with its brief: the goal, what is known, what it may
+               change, and that it must end its work with a summary of what it did (what changed and where, how it verified it, what
+               is left or failed). A sub-agent created by you is your child: its final answer comes back to you by itself.
+            3. Tell your boss in a few lines what you started, and end your turn. Do not wait in a loop and do not poll the
+               sub-agents: their summaries come to you as messages when they finish.
+            4. When the summaries are in, give your boss one report of what was done, project by project, with what failed or
+               needs a decision. Send a sub-agent a correction when its summary shows the work is not finished or not right.
+
+            Work on another project only when your boss asks for it.
+            """;
+    }
+
     // `alta office open` shows the tab; `alta office layout` prints the model as JSON, for agents and for tests.
     public override IEnumerable<PluginAltaCommandContribution> GetAltaCommands()
     {
@@ -74,39 +130,267 @@ public sealed class OfficePlugin : PluginBase
             return result.Requested ? 0 : 1;
         });
 
-        var layout = new AltaCommand("layout", "Prints the rooms, openings, furniture and desks of the office as JSON.") { new CommandUsage(), new HelpOption() };
+        var layout = new AltaCommand("layout", "Prints the rooms, openings, furniture and desks of the office, and who sits where, as JSON.") { new CommandUsage(), new HelpOption() };
         layout.Add((_, _) =>
         {
             var snapshot = _state.Read();
-            context.Stdout.WriteLine(JsonSerializer.Serialize(new { type = "alta.office.layout", revision = snapshot.Revision, layout = snapshot.Layout }, OfficeJson.Options));
+            context.Stdout.WriteLine(JsonSerializer.Serialize(new { type = "alta.office.layout", revision = snapshot.Revision, layout = snapshot.Layout, staff = snapshot.Staff }, OfficeJson.Options));
             return ValueTask.FromResult(0);
+        });
+
+        var fire = new AltaCommand("fire", "Fires an employee, by name or session id: frees the desk and archives the chat (`alta session restore` brings it back).")
+        {
+            new CommandUsage("Usage: {NAME} <name or session id>"),
+            new HelpOption(),
+        };
+        var who = "";
+        fire.Add("<employee>", "The name or the session id of the employee.", value => who = value?.Trim() ?? "");
+        fire.Add(async (_, _) =>
+        {
+            try
+            {
+                var employee = await FireAsync(who, CancellationToken.None);
+                context.Stdout.WriteLine(JsonSerializer.Serialize(new { type = "alta.office.fired", employee }, OfficeJson.Options));
+                return 0;
+            }
+            catch (PluginRpcException failure)
+            {
+                context.Stdout.WriteLine(JsonSerializer.Serialize(new { type = "alta.error", code = failure.Code, message = failure.Message }, OfficeJson.Options));
+                return 1;
+            }
         });
 
         var root = new AltaCommand("office", "Office commands.") { new CommandUsage(), new HelpOption() };
         root.Add(open);
         root.Add(layout);
+        root.Add(fire);
         return root;
     }
+
+    // ---- Hiring ------------------------------------------------------------------------------------------------------------
+    // An employee is a chat of CodeAlta (a global session) on the model the user chose, and a desk of the office.
+
+    // The providers configured in CodeAlta, each with its models and the efforts of each model.
+    private async ValueTask<HiringOptions> ReadHiringOptionsAsync(CancellationToken cancellationToken)
+    {
+        var (_, list) = await AltaAsync(["model", "list"], cancellationToken);
+        var refs = list.Where(record => record.TryGetProperty("modelRefs", out _))
+            .SelectMany(record => record.GetProperty("modelRefs").EnumerateArray().Select(item => item.GetString()!)).ToList();
+        // `model list` gives refs only: `model show` gives the names and the efforts. A model that cannot be read is left out.
+        var shown = await Task.WhenAll(refs.Select(async modelRef =>
+        {
+            var (exitCode, records) = await AltaAsync(["model", "show", modelRef], cancellationToken);
+            return exitCode == 0 ? records.FirstOrDefault(record => Text(record, "type") == "alta.model.item") : (JsonElement?)null;
+        }));
+
+        var providers = shown.OfType<JsonElement>()
+            .GroupBy(model => Text(model, "providerKey")!)
+            .Select(group => new HiringProvider(
+                group.Key,
+                group.Select(model => Text(model, "provider")).FirstOrDefault(name => name is not null) ?? ProviderName(group.Key),
+                group.DistinctBy(model => Text(model, "modelId"))
+                    .Select(model => new HiringModel(
+                        Text(model, "modelId")!,
+                        Text(model, "displayName") ?? Text(model, "modelId")!,
+                        model.TryGetProperty("supportedReasoningEfforts", out var efforts) ? efforts.EnumerateArray().Select(effort => effort.GetString()!).ToList() : [],
+                        Text(model, "defaultReasoningEffort"),
+                        model.TryGetProperty("capabilities", out var capabilities) ? Text(capabilities, "modelsDevProviderId") : null))
+                    .ToList()))
+            .ToList();
+
+        // The model a new session of CodeAlta starts on, chosen first in the form.
+        var (_, resolved) = await AltaAsync(["model", "resolve"], cancellationToken);
+        var selection = resolved.FirstOrDefault(record => Text(record, "type") == "alta.model.selection");
+        var preferred = selection.ValueKind == JsonValueKind.Object && Text(selection, "providerKey") is { } provider && Text(selection, "modelId") is { } model
+            ? new HiringChoice(provider, model, Text(selection, "reasoningEffort"))
+            : null;
+        return new HiringOptions(providers, preferred, await ReadProjectsAsync(cancellationToken));
+    }
+
+    // The projects of CodeAlta an employee can be assigned to: those of the space the window shows, not archived.
+    private async ValueTask<List<OfficeProject>> ReadProjectsAsync(CancellationToken cancellationToken)
+    {
+        var (_, records) = await AltaAsync(["project", "list", "--detailed"], cancellationToken);
+        return records.Where(record => Text(record, "type") == "alta.project.item" && Text(record, "projectId") is not null && Text(record, "projectPath") is not null)
+            .Select(record => new OfficeProject(Text(record, "projectId")!, Text(record, "displayName") ?? Text(record, "name") ?? Text(record, "slug")!, Text(record, "projectPath")!))
+            .OrderBy(project => project.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+    }
+
+    private async ValueTask<OfficeEmployee> HireAsync(HireRequest request, CancellationToken cancellationToken)
+    {
+        var name = request.Name?.Trim() ?? "";
+        if (name.Length is 0 or > 40) throw new PluginRpcException("invalid_name", "The name of the employee has 1 to 40 characters.");
+        if (string.IsNullOrWhiteSpace(request.Provider) || string.IsNullOrWhiteSpace(request.Model)) throw new PluginRpcException("invalid_model", "Choose a provider and a model.");
+        if (_state.FreeDesk() is null) throw new PluginRpcException("office_full", "Every desk of the office is taken.");
+        var wanted = request.ProjectIds ?? [];
+        var projects = wanted.Count == 0 ? [] : (await ReadProjectsAsync(cancellationToken)).Where(project => wanted.Contains(project.Id)).ToList();
+        if (projects.Count != wanted.Distinct().Count()) throw new PluginRpcException("unknown_project", "A chosen project is no longer a project of CodeAlta.");
+
+        List<string> args = ["session", "create", "--global", "--title", name, "--provider", request.Provider, "--model", request.Model];
+        if (!string.IsNullOrWhiteSpace(request.Effort)) args.AddRange(["--reasoning", request.Effort]);
+        var (exitCode, records) = await AltaAsync(args, cancellationToken, onBehalfOfUser: true);
+        var sessionId = records.Select(record => Text(record, "sessionId")).FirstOrDefault(id => id is not null);
+        if (exitCode != 0 || sessionId is null)
+        {
+            var message = records.Select(record => Text(record, "message")).FirstOrDefault(text => text is not null) ?? "The chat of the employee was not created.";
+            throw new PluginRpcException("hire_failed", message);
+        }
+
+        var employee = _state.Hire(name, sessionId, request.Provider, request.Model, string.IsNullOrWhiteSpace(request.Effort) ? null : request.Effort, projects);
+        await Services.State.WriteJsonAsync(PluginStateScope.User, StaffKey, _state.Read().Staff, cancellationToken);
+        return employee;
+    }
+
+    // Firing: the employee leaves the office and its chat is archived; its history stays, and `alta session restore` brings it back.
+    private async ValueTask<OfficeEmployee> FireAsync(string who, CancellationToken cancellationToken)
+    {
+        var employee = _state.Find(who) ?? throw new PluginRpcException("unknown_employee", $"No employee of the office is named '{who}'.");
+        var (exitCode, records) = await AltaAsync(["session", "archive", employee.SessionId], cancellationToken, onBehalfOfUser: true);
+        // A chat already gone is no reason to keep the employee.
+        if (exitCode != 0 && records.Any(record => Text(record, "code") is { } code && !code.Contains("notFound", StringComparison.OrdinalIgnoreCase)))
+        {
+            var message = records.Select(record => Text(record, "message")).FirstOrDefault(text => text is not null) ?? "The chat of the employee was not archived.";
+            throw new PluginRpcException("fire_failed", message);
+        }
+
+        _state.Fire(employee);
+        await Services.State.WriteJsonAsync(PluginStateScope.User, StaffKey, _state.Read().Staff, cancellationToken);
+        return employee;
+    }
+
+    // Runs an `alta` command: its exit code and its records.
+    private async ValueTask<(int ExitCode, List<JsonElement> Records)> AltaAsync(IReadOnlyList<string> args, CancellationToken cancellationToken, bool onBehalfOfUser = false)
+    {
+        var result = await Services.Alta.InvokeAsync(args, options: new PluginAltaInvocationOptions { OnBehalfOfUser = onBehalfOfUser }, cancellationToken: cancellationToken);
+        var records = new List<JsonElement>();
+        foreach (var line in result.TranscriptJsonl.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            using var document = JsonDocument.Parse(line);
+            records.Add(document.RootElement.Clone());
+        }
+
+        return (result.ExitCode, records);
+    }
+
+    // A name for a provider whose models do not give one: its id in words, "grok-build" as "Grok Build".
+    private static string ProviderName(string id)
+        => string.Join(' ', id.Split('-', StringSplitOptions.RemoveEmptyEntries)
+            .Select(word => word.Length <= 3 ? word.ToUpperInvariant() : char.ToUpperInvariant(word[0]) + word[1..]));
+
+    private static string? Text(JsonElement record, string property)
+        => record.ValueKind == JsonValueKind.Object && record.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     public sealed record GetOffice;
 
     public sealed record WatchOffice;
 
-    /// <summary>What the canvas draws: the layout, and the revision that changes with it.</summary>
-    public sealed record OfficeSnapshot(int Revision, OfficeLayout Layout);
+    public sealed record GetHiring;
 
-    // The state of the office, and the streams that follow it. Only the layout so far; the people come next.
+    /// <summary>What the hiring form offers: the providers configured in CodeAlta and their models.</summary>
+    public sealed record HiringOptions(IReadOnlyList<HiringProvider> Providers, HiringChoice? Preferred, IReadOnlyList<OfficeProject> Projects);
+
+    /// <summary>A provider, a model and an effort: the model CodeAlta starts a new session on.</summary>
+    public sealed record HiringChoice(string Provider, string Model, string? Effort);
+
+    public sealed record HiringProvider(string Id, string Name, IReadOnlyList<HiringModel> Models);
+
+    /// <summary>
+    /// A model, the reasoning efforts it supports, the one it uses when none is chosen, and the brand of its maker (<c>anthropic</c>,
+    /// <c>openai</c>, <c>xai</c>…) for its logo.
+    /// </summary>
+    public sealed record HiringModel(string Id, string Name, IReadOnlyList<string> Efforts, string? DefaultEffort, string? Brand);
+
+    /// <summary>
+    /// A hire asked by the form. <paramref name="Effort"/> empty keeps the default effort of the model; <paramref name="ProjectIds"/> are
+    /// the projects of CodeAlta assigned to the employee, none or several.
+    /// </summary>
+    public sealed record HireRequest(string? Name, string? Provider, string? Model, string? Effort, IReadOnlyList<string>? ProjectIds);
+
+    /// <summary>What the canvas draws: the layout, who sits where, and the revision that changes with them.</summary>
+    public sealed record OfficeSnapshot(int Revision, OfficeLayout Layout, IReadOnlyList<OfficeEmployee> Staff);
+
+    // The state of the office, and the streams that follow it: the layout and the staff.
     private sealed class OfficeState(OfficeLayout layout)
     {
         private readonly Lock _gate = new();
         private readonly List<Channel<OfficeSnapshot>> _watchers = [];
         private readonly OfficeLayout _layout = layout;
-        private readonly int _revision = 1;
+        private List<OfficeEmployee> _staff = [];
+        private int _revision = 1;
+
+        public void Load(List<OfficeEmployee> staff)
+        {
+            // A desk the layout no longer has, or one taken twice, sends its employee to the next free desk.
+            lock (_gate)
+            {
+                _staff = [];
+                foreach (var employee in staff)
+                {
+                    var desk = IsFree(employee.DeskId) ? employee.DeskId : FreeDeskLocked();
+                    if (desk is not null) _staff.Add(employee with { DeskId = desk });
+                }
+            }
+        }
 
         public OfficeSnapshot Read()
         {
-            lock (_gate) return new OfficeSnapshot(_revision, _layout);
+            lock (_gate) return new OfficeSnapshot(_revision, _layout, _staff.ToList());
         }
+
+        public string? FreeDesk()
+        {
+            lock (_gate) return FreeDeskLocked();
+        }
+
+        public OfficeEmployee? EmployeeOf(string sessionId)
+        {
+            lock (_gate) return _staff.Find(employee => employee.SessionId == sessionId);
+        }
+
+        // An employee by session id, or by name (case ignored).
+        public OfficeEmployee? Find(string who)
+        {
+            lock (_gate)
+                return _staff.Find(employee => employee.SessionId == who) ?? _staff.Find(employee => string.Equals(employee.Name, who, StringComparison.CurrentCultureIgnoreCase));
+        }
+
+        public void Fire(OfficeEmployee employee)
+        {
+            lock (_gate)
+            {
+                _staff = _staff.Where(other => other.SessionId != employee.SessionId).ToList();
+                _revision++;
+                Publish();
+            }
+        }
+
+        public OfficeEmployee Hire(string name, string sessionId, string provider, string model, string? effort, IReadOnlyList<OfficeProject> projects)
+        {
+            OfficeEmployee employee;
+            lock (_gate)
+            {
+                var desk = FreeDeskLocked() ?? throw new PluginRpcException("office_full", "Every desk of the office is taken.");
+                employee = new OfficeEmployee(name, sessionId, desk, provider, model, effort, DateTimeOffset.UtcNow, projects);
+                _staff = [.. _staff, employee];
+                _revision++;
+                Publish();
+            }
+
+            return employee;
+        }
+
+        // Sends the office as it is now to every watcher; called under the lock.
+        private void Publish()
+        {
+            var snapshot = new OfficeSnapshot(_revision, _layout, _staff.ToList());
+            foreach (var watcher in _watchers) watcher.Writer.TryWrite(snapshot);
+        }
+
+        // The desks of the staff, in the order of the layout; the lead's desk is the user's.
+        private string? FreeDeskLocked() => _layout.Desks.Select(desk => desk.Id).FirstOrDefault(id => id != "desk-lead" && IsFree(id));
+
+        private bool IsFree(string deskId) => _layout.Desks.Any(desk => desk.Id == deskId) && _staff.All(employee => employee.DeskId != deskId);
 
         public string Describe()
         {
@@ -115,13 +399,19 @@ public sealed class OfficePlugin : PluginBase
             foreach (var room in snapshot.Layout.Rooms)
             {
                 var desks = snapshot.Layout.Desks.Where(desk => desk.Room == room.Id).ToList();
+                var taken = snapshot.Staff.Count(employee => desks.Any(desk => desk.Id == employee.DeskId));
                 text.Append($"- **{room.Name}** ({room.Kind}): {room.Width}×{room.Depth} tiles");
-                text.Append(desks.Count switch
+                text.Append(desks.Count == 0 ? "\n" : $", {desks.Count} desks, {desks.Count - taken} free\n");
+            }
+
+            if (snapshot.Staff.Count > 0)
+            {
+                text.Append("\n## Staff\n\n");
+                foreach (var employee in snapshot.Staff)
                 {
-                    0 => "\n",
-                    1 => ", 1 desk, free\n",
-                    _ => $", {desks.Count} desks, all free\n",
-                });
+                    var projects = employee.Projects is { Count: > 0 } list ? string.Join(", ", list.Select(project => project.Name)) : "no project";
+                    text.Append($"- **{employee.Name}** at `{employee.DeskId}`: {employee.Provider}:{employee.Model}{(employee.Effort is null ? "" : "@" + employee.Effort)}, {projects}, session `{employee.SessionId}`\n");
+                }
             }
 
             return text.ToString();
@@ -134,7 +424,7 @@ public sealed class OfficePlugin : PluginBase
             lock (_gate)
             {
                 _watchers.Add(channel);
-                channel.Writer.TryWrite(new OfficeSnapshot(_revision, _layout));
+                channel.Writer.TryWrite(new OfficeSnapshot(_revision, _layout, _staff.ToList()));
             }
 
             try
@@ -179,15 +469,26 @@ public sealed record OfficeFurniture(string Id, string Kind, double X, double Y,
 /// </summary>
 public sealed record OfficeDesk(string Id, string Room, double X, double Y, double Width, double Depth, string Facing, double SeatX, double SeatY);
 
+/// <summary>
+/// An employee: a chat of CodeAlta (<paramref name="SessionId"/>, a global session titled with the name) on a model, sitting at a desk,
+/// and the projects of CodeAlta it works on (null for an employee saved before projects were assigned: none).
+/// <paramref name="Effort"/> is null when the model keeps its default reasoning effort.
+/// </summary>
+public sealed record OfficeEmployee(string Name, string SessionId, string DeskId, string Provider, string Model, string? Effort, DateTimeOffset HiredAt,
+    IReadOnlyList<OfficeProject>? Projects = null);
+
+/// <summary>A project of CodeAlta: its id, its name and its folder.</summary>
+public sealed record OfficeProject(string Id, string Name, string Path);
+
 internal static class OfficeLayouts
 {
     public static OfficeLayout Default()
     {
         OfficeRoom[] rooms =
         [
-            new("open", "Open space", "workspace", "carpet", 0, 0, 14, 10),
-            new("meeting", "Meeting room", "meeting", "wood", 14, 0, 8, 6),
-            new("lead", "Lead's office", "office", "wood", 14, 6, 8, 4),
+            new("open", "Open space", "workspace", "wood", 0, 0, 14, 10),
+            new("meeting", "Meeting room", "meeting", "carpet", 14, 0, 8, 6),
+            new("lead", "Lead's office", "office", "carpet", 14, 6, 8, 4),
             new("kitchen", "Kitchen", "break", "tile", 0, 10, 8, 6),
             new("lobby", "Lobby", "lobby", "stone", 8, 10, 14, 6),
         ];

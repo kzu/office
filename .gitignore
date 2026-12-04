@@ -1,0 +1,3 @@
+# Build output of the plugin, if the SDK writes it beside the source.
+bin/
+obj/

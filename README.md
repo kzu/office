@@ -1,5 +1,7 @@
 # Office
 
+![The office canvas in CodeAlta Desktop, walls up](docs/office.png)
+
 A CodeAlta Desktop plugin that shows your agents as people working in an office: an isometric canvas, drawn in the manner of a life
 simulation game, where each session of a space will sit at a desk.
 

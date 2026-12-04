@@ -127,11 +127,11 @@ export default function Office() {
         const current = currentView();
         return unproject((x - current.tx) / current.scale, (y - current.ty) / current.scale);
     };
-    // What is under a point of the frame: an employee drawn there (the one in front first), else a thing a click uses (the smallest
+    // What is under a point of the frame: an employee drawn there (the one in front first; not one fired on its way out), else a thing a click uses (the smallest
     // one there: the cat before the sofa it sits on), else the employee of the desk there.
     const hitAt = (point) => {
         const [x, y] = point;
-        const figure = [...drawn.current].reverse().find(f => f.person && !f.person.boss && x >= f.minX && x <= f.maxX && y >= f.minY && y <= f.maxY);
+        const figure = [...drawn.current].reverse().find(f => f.person && !f.person.boss && !(f.person.employee && f.person.leaving) && x >= f.minX && x <= f.maxX && y >= f.minY && y <= f.maxY);
         if (figure?.person.employee) return { employee: figure.person.employee };
         if (figure?.person.sub) return { sub: figure.person.sub };
         const current = currentView();

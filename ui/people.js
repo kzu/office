@@ -162,8 +162,10 @@ export const HEIGHT = 50;
 
 /**
  * Draws a character with its feet at (x, y). `st` is { dir, pose, moving, walk (the phase of the walk cycle), t (seconds),
- * talking, blink, happy, item (what it holds: "cup", "book", "apple", "can" or null), lie (for the pose "lie": the angle on the
- * screen of the axis it lies along, its head toward the back) }.
+ * talking, blink, happy, item (what it holds: "cup", "book", "apple", "can", "box" or null), lie (for the pose "lie": the angle on
+ * the screen of the axis it lies along, its head toward the back), sad (its head bowed and a sad face), crying (eyes shut, tears and
+ * a sob), fill (how many things the box holds, 0 to 3) }. The box is carried in both arms, or under one arm while it waves or packs
+ * (the pose "pack": the other hand goes from the desk to the box).
  */
 export function drawCharacter(c, x, y, look, st) {
     if (st.pose === "lie" && !st.moving) {
@@ -187,6 +189,7 @@ export function drawCharacter(c, x, y, look, st) {
         dy = -Math.abs(Math.sin(t * 7)) * 5;
         dx = Math.sin(t * 3.5) * 3;
     } else if (pose === "cheer") dy = -Math.abs(Math.sin(t * 8)) * 10;
+    else if (st.crying && pose !== "walk") dy = -Math.abs(Math.sin(t * 9)) * 1.4;   // a sob
     // The shadow on the ground, smaller when hopping.
     c.fillStyle = "rgba(40,30,20,.24)";
     ell(c, x, y + 0.5, 12 + dy * 0.25, 5.5 + dy * 0.1);
@@ -208,7 +211,7 @@ function body(c, look, st) {
     const hipY = -12 + drop;
     const torsoTop = -27 + drop;
     const torsoBot = -11 + drop;
-    const headY = -38 + drop + (pose === "crouch" ? 1 : 0);
+    const headY = -38 + drop + (pose === "crouch" ? 1 : 0) + (st.sad ? 2.5 : 0);   // a sad head hangs
     const tw = 8.6;
     const T = front ? 2.6 : 0;   // the 3/4 turn: the face looks to the right of the drawing before it is mirrored
     const sleeve = shade(look.shirt, -0.14);
@@ -221,7 +224,18 @@ function body(c, look, st) {
     let hr = [tw + 2, torsoBot - 1 + walkSwing * 2];
     let armsUp = false;
     let armsForward = false;   // seen from the back, the hands forward: typing at a desk
-    switch (pose) {
+    // A box: in both arms in front of the body, or under the left arm while the other hand waves or packs.
+    const boxed = st.item === "box";
+    const boxUnder = boxed && (pose === "wave" || pose === "pack");
+    const box = !boxed ? null : boxUnder
+        ? { x: -9, y: torsoBot - 9, w: 13, h: 9 }
+        : { x: front ? T * 0.4 : 0, y: torsoBot - 9, w: 20, h: 11 };
+    if (boxed && !boxUnder) {
+        hl = [box.x - box.w / 2 + 0.5, box.y + 4 + walkSwing * 0.6];
+        hr = [box.x + box.w / 2 - 0.5, box.y + 4 - walkSwing * 0.6];
+        armsForward = !front;
+    } else if (boxUnder) hl = [box.x - 3, box.y + 3];
+    if (!boxed || boxUnder) switch (pose) {
         case "stretch":
             hl = [-6, headY - 15];
             hr = [6, headY - 15];
@@ -284,8 +298,17 @@ function body(c, look, st) {
             hl = [-6, -4];
             hr = [7, -4];
             break;
+        case "pack": {
+            // From the desk to the box under the other arm, and back.
+            const u = (Math.sin(t * 4) + 1) / 2;
+            const reach = front ? [tw + 6, torsoTop + 1] : [7, headY - 2];
+            const to = box ? [box.x + 2, box.y - 1] : [-4, torsoBot - 4];
+            hr = [reach[0] + (to[0] - reach[0]) * u, reach[1] + (to[1] - reach[1]) * u];
+            armsUp = !front;
+            break;
+        }
     }
-    if (st.talking && !armsUp && !armsForward && pose !== "walk") {
+    if (st.talking && !armsUp && !armsForward && !boxed && pose !== "walk") {
         hr = seated ? [tw + 4, torsoTop + 1 + Math.sin(t * 6) * 3] : [tw + 5, torsoTop + 3 + Math.sin(t * 6) * 4];
     }
 
@@ -451,8 +474,28 @@ function body(c, look, st) {
         c.strokeStyle = "#3b2a20";
         c.fillStyle = "#2b2220";
         c.lineWidth = 1.3;
-        for (const x of [-4 + T, 4 + T]) {
-            if (st.asleep) {
+        for (const [i, x] of [-4 + T, 4 + T].entries()) {
+            const inner = i === 0 ? 1 : -1;   // the side of the nose
+            if (st.sad) {
+                // Brows raised toward the nose.
+                line(c, x - inner * 2.2, ey - 3.4, x + inner * 1.8, ey - 5);
+            }
+            if (st.crying) {
+                // Eyes shut tight, > <, and a tear running down the cheek.
+                c.beginPath();
+                c.moveTo(x - inner * 1.6, ey - 1.6);
+                c.lineTo(x + inner * 1.4, ey);
+                c.lineTo(x - inner * 1.6, ey + 1.6);
+                c.stroke();
+                c.save();
+                c.strokeStyle = "rgba(76,201,240,.85)";
+                c.lineWidth = 1.5;
+                line(c, x - inner * 1.2, ey + 1.8, x - inner * 1.6, ey + 6.5);
+                c.fillStyle = "#4cc9f0";
+                ell(c, x - inner * 1.6, ey + 6.5 + ((t * 3 + i * 0.5) % 1) * 3, 1, 1.5);
+                c.fill();
+                c.restore();
+            } else if (st.asleep) {
                 c.beginPath();
                 c.arc(x, ey - 0.6, 1.8, 0.15 * Math.PI, 0.85 * Math.PI);
                 c.stroke();
@@ -462,6 +505,10 @@ function body(c, look, st) {
                 c.stroke();
             } else if (st.blink) {
                 line(c, x - 1.7, ey, x + 1.7, ey);
+            } else if (st.sad) {
+                // Looking down.
+                ell(c, x, ey + 0.8, 1.5, 1.7);
+                c.fill();
             } else {
                 ell(c, x, ey, 1.6, 2.2);
                 c.fill();
@@ -477,7 +524,12 @@ function body(c, look, st) {
             c.fill();
         }
         const mx = T, my = headY + 6.6;
-        if (st.talking) {
+        if (st.crying) {
+            // A wail.
+            c.fillStyle = "#7a3b3b";
+            ell(c, mx, my + 0.4, 2.3, 1.2 + Math.abs(Math.sin(t * 9)) * 1.1);
+            c.fill();
+        } else if (st.talking) {
             c.fillStyle = "#7a3b3b";
             ell(c, mx, my, 2, 0.8 + Math.abs(Math.sin(t * 13)) * 1.6);
             c.fill();
@@ -489,7 +541,8 @@ function body(c, look, st) {
             c.strokeStyle = "#7a3b3b";
             c.lineWidth = 1.1;
             c.beginPath();
-            c.arc(mx, my - 1.4, st.happy ? 2.8 : 2.2, 0.18 * Math.PI, 0.82 * Math.PI);
+            if (st.sad) c.arc(mx, my + 1.6, 2.2, 1.2 * Math.PI, 1.8 * Math.PI);   // a frown
+            else c.arc(mx, my - 1.4, st.happy ? 2.8 : 2.2, 0.18 * Math.PI, 0.82 * Math.PI);
             c.stroke();
         }
         if (look.glasses) {
@@ -616,12 +669,18 @@ function body(c, look, st) {
 
     // What the hand holds, in front of the body: hidden from behind unless the arms are up.
     const held = () => {
-        if (!st.item || !hr || (!front && !armsUp)) return;
+        if (!st.item || boxed || !hr || (!front && !armsUp)) return;
         drawItem(c, st.item, hr[0], hr[1], t);
+    };
+
+    // The box, in front of the body; from behind, before it, where its sides show past the body.
+    const carried = () => {
+        if (box) drawBox(c, box.x, box.y, box.w, box.h, st.fill ?? 0);
     };
 
     // ---- The order of the parts, from the back to the front ----
     if (!front) {
+        carried();
         if (armsForward) {
             arm(shoulderL, hl);
             arm(shoulderR, hr);
@@ -647,6 +706,7 @@ function body(c, look, st) {
     if (!seated) legs();
     torso();
     if (seated) legs();
+    carried();
     if (!armsUp) {
         arm(shoulderL, hl);
         if (pose !== "drink") arm(shoulderR, hr);
@@ -662,6 +722,67 @@ function body(c, look, st) {
     if (pose === "drink") arm(shoulderR, hr);
     if (pose === "read" && st.item === "book") drawItem(c, "book", 1, torsoTop + 7, t);
     else held();
+}
+
+/**
+ * A cardboard box carried, centered on x with its top at y, `w` wide and `h` high, and the things in it that show over its edge: a
+ * mug, a plant, a picture (`fill` of them, in that order).
+ */
+function drawBox(c, x, y, w, h, fill) {
+    const left = x - w / 2, k = w / 20;
+    if (fill >= 1) {
+        c.fillStyle = "#fdfdfd";
+        rr(c, left + 3 * k, y - 5 * k, 5 * k, 6 * k, 1.2);
+        c.fill();
+        c.fillStyle = "#3a86ff";
+        c.fillRect(left + 3 * k, y - 3 * k, 5 * k, 1.4 * k);
+    }
+    if (fill >= 2) {
+        c.fillStyle = "#2d6a4f";
+        for (const [dx, dy, a] of [[-2.2, -5, -0.6], [2.2, -5.4, 0.6], [0, -7.5, 0]]) {
+            ell(c, x + dx * k, y + dy * k, 1.6 * k, 3 * k, a);
+            c.fill();
+        }
+        c.fillStyle = "#52b788";
+        ell(c, x - 0.8 * k, y - 6 * k, 1 * k, 2 * k, -0.3);
+        c.fill();
+    }
+    if (fill >= 3) {
+        c.save();
+        c.translate(left + w - 5 * k, y - 4 * k);
+        c.rotate(0.25);
+        c.fillStyle = "#8d6e63";
+        c.fillRect(-3.5 * k, -4.5 * k, 7 * k, 8 * k);
+        c.fillStyle = "#bde0fe";
+        c.fillRect(-2.4 * k, -3.4 * k, 4.8 * k, 5.4 * k);
+        c.fillStyle = "#ffd166";
+        circle(c, 0, -1.4 * k, 1.1 * k);
+        c.fill();
+        c.restore();
+    }
+    // The box: its front, its open flaps and a strip of tape.
+    c.fillStyle = "#c8a165";
+    rr(c, left, y, w, h, 1.5);
+    c.fill();
+    c.fillStyle = "#b08850";
+    c.beginPath();
+    c.moveTo(left, y);
+    c.lineTo(left - 2.5 * k, y - 2.5 * k);
+    c.lineTo(left + 4 * k, y - 1.2 * k);
+    c.lineTo(left + 4 * k, y);
+    c.closePath();
+    c.fill();
+    c.beginPath();
+    c.moveTo(left + w, y);
+    c.lineTo(left + w + 2.5 * k, y - 2.5 * k);
+    c.lineTo(left + w - 4 * k, y - 1.2 * k);
+    c.lineTo(left + w - 4 * k, y);
+    c.closePath();
+    c.fill();
+    c.fillStyle = "rgba(0,0,0,.12)";
+    c.fillRect(left, y + h * 0.55, w, h * 0.45);
+    c.fillStyle = "rgba(255,255,255,.35)";
+    c.fillRect(x - 1.2 * k, y, 2.4 * k, h);
 }
 
 /** Something held, drawn at the hand (x, y): a cup of coffee, a book, an apple, a watering can. */

@@ -1,7 +1,7 @@
 // The life of the office, after the trabajo project: the boss, whom the user walks with W A S D or the arrows, the employees, the
-// cat and the robot vacuum. An employee who is hired comes in by the front door and walks to its desk; one who is fired walks
-// out; the others sit at their desks and, between two stays there, make a coffee, look out of a window, talk with a colleague…
-// (activities.js). One whose chat works goes back to its desk and types; when its chat ends a turn, it cheers and shows a "!" until
+// cat and the robot vacuum. An employee who is hired comes in by the front door and walks to its desk; one who is fired packs
+// its things in a box, cries a little and walks out, waving at the door (farewell.js); the others sit at their desks and, between
+// two stays there, make a coffee, look out of a window, talk with a colleague… (activities.js). One whose chat works goes back to its desk and types; when its chat ends a turn, it cheers and shows a "!" until
 // its chat is opened. The sub-agents an employee calls come in, sit at its table and leave when done (subagents.js).
 //
 // Positions are in meters of the world (see iso.js); a person stands with its feet at (x, y). `lift` raises a seated person to its
@@ -17,6 +17,7 @@ import { createVacuum, vacuumActor } from "./vacuum.js";
 import { createUse } from "./use.js";
 import { CHEERS, pick } from "./phrases.js";
 import { createSubAgents } from "./subagents.js";
+import { createFarewell } from "./farewell.js";
 
 const WALK_SPEED = 1.5;      // meters per second
 const BOSS_SPEED = 110;      // screen pixels per second, the same in every direction of the screen
@@ -59,6 +60,7 @@ export function createSim(layout, walk, now = performance.now()) {
     const vacuum = (world.vacuum = createVacuum(world, now));
     const use = createUse(world);
     const crew = createSubAgents(world);
+    const farewell = createFarewell(world);
     let initialized = false, activityKnown = false;
     let target = null;
 
@@ -114,15 +116,12 @@ export function createSim(layout, walk, now = performance.now()) {
     }
 
     // The staff as the plugin holds it: who is new comes in by the door (or sits at once, the first time the office is drawn), who
-    // is gone walks out.
+    // is gone says goodbye and walks out (farewell.js).
     function syncStaff(staff, now) {
         const present = new Set(staff.map(e => e.sessionId));
         for (const person of people.values()) {
             if (present.has(person.id) || person.leaving) continue;
-            life.interrupt(person, now);
-            person.leaving = true;
-            person.working = false;
-            goTo(person, { x: walk.street.x, y: walk.street.y, dir: "down" }, now);
+            farewell.leave(person, now);
         }
         for (const employee of staff) {
             const desk = desks.get(employee.deskId);
@@ -265,14 +264,12 @@ export function createSim(layout, walk, now = performance.now()) {
         life.run(boss, now, dt);
         for (const person of [...people.values()]) {
             blink(person, now);
-            if (step(person, dt, WALK_SPEED)) {
-                if (person.leaving) {
-                    people.delete(person.id);
-                    continue;
-                }
-                arrive(person, now);
-            }
+            if (step(person, dt, person.speed ?? WALK_SPEED)) arrive(person, now);
             life.run(person, now, dt);
+            if (person.gone) {
+                people.delete(person.id);
+                continue;
+            }
             life.think(person, now);
         }
         // The sub-agents walk as the employees do, but live no life of the office.
@@ -287,7 +284,10 @@ export function createSim(layout, walk, now = performance.now()) {
         cat.update(dt, now);
         vacuum?.update(dt, now);
         steam(boss, now);
-        for (const person of people.values()) steam(person, now);
+        for (const person of people.values()) {
+            steam(person, now);
+            tears(person, now);
+        }
         machines(dt, now);
         if (world.timers.length) {
             const due = world.timers.filter(t => now >= t.at);
@@ -307,6 +307,17 @@ export function createSim(layout, walk, now = performance.now()) {
         const [x, y] = project(person.x, person.y, person.lift);
         const side = person.dir === "down" || person.dir === "left" ? -1 : 1;
         world.fx.add({ kind: "steam", x: x + side * 13, y: y - (person.lift > 0 ? 40 : 48), vy: -14, max: 1.3, size: 2.2 });
+    }
+
+    // The tears of one who cries, from its eyes when its face shows: about 40 pixels above its feet at the size render.js draws
+    // people, on either side of its nose (people.js, the head bowed).
+    function tears(person, now) {
+        if (!person.cryUntil || now > person.cryUntil || now < (person.tearAt ?? 0)) return;
+        person.tearAt = now + rand(160, 320);
+        if (person.dir !== "right" && person.dir !== "down") return;
+        const side = person.dir === "right" ? 1 : -1, outer = Math.random() < 0.5;
+        const [x, y] = project(person.x, person.y, person.lift);
+        world.fx.add({ kind: "drop", x: x + side * (outer ? 8 : -1.7), y: y - 40, vx: side * (outer ? 1 : -1) * rand(8, 24), vy: rand(-28, -12), g: 260, max: 0.6 });
     }
 
     // The coffee machine brews (its light and steam), the water cooler glugs, the fridge stays open a moment.
@@ -342,8 +353,11 @@ export function createSim(layout, walk, now = performance.now()) {
                     t: t + (person.id.length % 7) * 0.37,
                     talking: !!person.talkingUntil && now < person.talkingUntil,
                     blink: now < person.blinkUntil,
-                    happy: waving || cheering,
+                    happy: (waving || cheering) && !person.sad,
                     item: person.item,
+                    sad: !!person.sad,
+                    crying: !!person.cryUntil && now < person.cryUntil,
+                    fill: person.boxFill ?? 0,
                 },
             };
         });

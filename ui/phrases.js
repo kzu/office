@@ -60,6 +60,12 @@ export const CAT = ["¡Miau! 💕", "Mrrr…", "Prrr prrr", "Miau~"];
 export const SUB_HELLO = ["¡Llegué! ¿Qué hay que hacer?", "¡Manos a la obra! 🛠️", "A ver ese código… 👀", "Me llamaron, acá estoy"];
 export const SUB_DONE = ["¡Listo! Te dejo el resumen 📋", "¡Hecho! ✅", "Terminé, me voy 👋", "Misión cumplida 🫡"];
 
+// An employee who is fired (farewell.js): while it packs its box, while it cries, at the door, and what a colleague answers.
+export const FIRED_PACK = ["Bueno… a juntar mis cosas 📦", "Mi plantita se viene conmigo 🪴", "¿Y mi taza? Ah, acá está…", "Esta foto también me la llevo 🖼️"];
+export const FIRED_CRY = ["Snif… 😢", "Buaaa 😭", "No lo vi venir… 😭", "Y yo que traía facturas… 🥐😢"];
+export const FIRED_BYE = ["¡Chau a todos! 👋", "Los voy a extrañar 👋😢", "¡Fue un placer, equipo! 👋", "Cuiden al gato 🐱👋", "¡Nos vemos en LinkedIn! 👋"];
+export const FIRED_REPLY = ["¡Mucha suerte! 🍀", "¡Te vamos a extrañar! 💔", "¡Chau! 😢", "¡Éxitos! 👋"];
+
 export function windowLine(hour) {
     if (hour >= 20.5 || hour < 6) return pick(["Ya es de noche… 🌙", "Qué lindas estrellas ✨", "La ciudad brilla de noche", "¿Ya es tan tarde?"]);
     if (hour >= 18) return pick(["¡Qué atardecer! 🌇", "El cielo está naranja", "Se acaba el día…"]);

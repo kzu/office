@@ -56,6 +56,7 @@ public sealed class OfficePlugin : PluginBase
                 canvas.Rpc.Handle<GetHandbook, OfficeHandbook>("office.handbook.read", (_, _) => ValueTask.FromResult(new OfficeHandbook(_handbook)));
                 canvas.Rpc.Handle<OfficeHandbook, OfficeHandbook>("office.handbook.save", (request, cancellationToken) => SaveHandbookAsync(request.Text, cancellationToken));
                 canvas.Rpc.Handle<UpdateRequest, OfficeEmployee>("office.update", (request, cancellationToken) => UpdateAsync(request, cancellationToken));
+                canvas.Rpc.Handle<ChatRequest, OfficeEmployee>("office.fire", async (request, cancellationToken) => await FireAsync(Employee(request.SessionId).SessionId, cancellationToken));
                 canvas.Rpc.Handle<ChatRequest, ChatView>("office.chat.read", (request, cancellationToken) => ReadChatAsync(request.SessionId, cancellationToken));
                 canvas.Rpc.Handle<ChatSendRequest, ChatView>("office.chat.send", (request, cancellationToken) => SendChatAsync(request, cancellationToken));
                 canvas.Rpc.Handle<ChatRequest, bool>("office.chat.seen", (request, _) => ValueTask.FromResult(request.SessionId is { } id && _state.Seen(id)));

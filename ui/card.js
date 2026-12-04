@@ -1,8 +1,9 @@
 // The card of an employee, opened by the pencil on its avatar: its model (the model chip: provider, model and reasoning effort), its
 // job description (which the plugin gives its chat with each prompt), the icon and the color of its avatar. A new provider moves the chat at
-// once, which CodeAlta refuses while it works; the model and the effort go with the next message sent from the office.
+// once, which CodeAlta refuses while it works; the model and the effort go with the next message sent from the office. Its "Despedir",
+// like the one of the chat panel, fires the employee once the boss confirms (FireAlert).
 import { useEffect, useMemo, useState } from "react";
-import { Button, Callout, Classes, Dialog, DialogBody, DialogFooter, FormGroup, InputGroup, Spinner, TextArea } from "@blueprintjs/core";
+import { Alert, Button, Callout, Classes, Dialog, DialogBody, DialogFooter, FormGroup, InputGroup, Spinner, TextArea } from "@blueprintjs/core";
 import { Icon, html, useAlta, useRpc, useTheme } from "codealta";
 import { icons as lucideIcons } from "lucide-react";
 import ModelChip from "./model-chip.js";
@@ -129,6 +130,36 @@ function IconBrowser({ value, initialQuery, dark, onPick, onClose }) {
         <//>`;
 }
 
+// Asks the boss to confirm, then fires the employee (`office.fire`): the desk is free again and the chat is archived, with its history.
+// The office drops the employee at once, and with it the panel and the card that opened this.
+export function FireAlert({ employee, dark, onClose }) {
+    const alta = useAlta();
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState(null);
+
+    const fire = async () => {
+        if (busy) return;
+        setBusy(true);
+        setError(null);
+        try {
+            await alta.rpc.invoke("office.fire", { sessionId: employee.sessionId }, { signal: alta.closed });
+            alta.host.notify(`Despediste a ${employee.name}.`, { tone: "success" });
+            onClose();
+        } catch (failure) {
+            setError(failure?.message ?? String(failure));
+            setBusy(false);
+        }
+    };
+
+    return html`
+        <${Alert} isOpen intent="danger" icon="blocked-person" className=${dark ? Classes.DARK : ""} loading=${busy}
+            confirmButtonText="Despedir" cancelButtonText="Cancelar" canEscapeKeyCancel=${!busy} onConfirm=${fire} onCancel=${onClose}>
+            <p>¿Despedir a <b>${employee.name}</b>?</p>
+            <p className="alta-muted">Deja su escritorio y su chat se archiva: el historial queda, y CodeAlta puede restaurarlo.</p>
+            ${error && html`<${Callout} intent="danger">${error}<//>`}
+        <//>`;
+}
+
 export default function EmployeeCard({ employee, look, onClose }) {
     const alta = useAlta();
     const theme = useTheme();
@@ -142,6 +173,7 @@ export default function EmployeeCard({ employee, look, onClose }) {
     const [color, setColor] = useState(employee.color ?? null);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState(null);
+    const [firing, setFiring] = useState(false);
     const value = choice ?? { providerId: employee.provider, modelId: employee.model, effort: employee.effort ?? "" };
 
     const save = async () => {
@@ -168,12 +200,13 @@ export default function EmployeeCard({ employee, look, onClose }) {
             : html`
                 <div style=${{ display: "flex", alignItems: "center", gap: 12, marginBottom: 16 }}>
                     <${Avatar} employee=${employee} look=${look} icon=${icon} color=${color} size=${48} />
-                    <div style=${{ minWidth: 0 }}>
+                    <div style=${{ flex: 1, minWidth: 0 }}>
                         <div style=${{ fontWeight: 700, fontSize: 16 }}>${employee.name}</div>
                         <div className="alta-muted" style=${{ fontSize: 12 }}>
                             ${employee.projects?.length ? employee.projects.map(p => p.name).join(", ") : "Sin proyectos: trabaja en su chat."}
                         </div>
                     </div>
+                    <${Button} intent="danger" variant="outlined" icon="blocked-person" text="Despedir" disabled=${busy} onClick=${() => setFiring(true)} />
                 </div>
                 <${FormGroup} label="Modelo" helperText="Un proveedor nuevo se aplica ya; el modelo y el esfuerzo, desde su próximo mensaje.">
                     <${ModelChip} providers=${providers} value=${value} onChange=${setChoice} />
@@ -198,5 +231,6 @@ export default function EmployeeCard({ employee, look, onClose }) {
             <${DialogFooter} actions=${html`
                 <${Button} text="Cancelar" onClick=${onClose} />
                 <${Button} intent="primary" text="Guardar" loading=${busy} disabled=${!value.modelId || !!hiring.error} onClick=${save} />`} />
+            ${firing && html`<${FireAlert} employee=${employee} dark=${theme.dark} onClose=${() => setFiring(false)} />`}
         <//>`;
 }

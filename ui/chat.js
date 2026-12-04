@@ -2,11 +2,12 @@
 // messages are sent as the boss's own (the user's), queued when the employee is still working on the previous one; the summaries the
 // employee's sub-agents sent it show folded. The chat is read again every few seconds, more often while the employee works. The badge
 // of the header opens the description of its job, which the boss rewrites there: the next prompt of the chat runs with the new one.
-// The pencil on its avatar opens its card (card.js): its model, its job description, and the icon and color of its avatar.
+// The pencil on its avatar opens its card (card.js): its model, its job description, and the icon and color of its avatar. The button
+// beside the job's badge fires the employee, once the boss confirms.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Card, Checkbox, Classes, Spinner, TextArea } from "@blueprintjs/core";
 import { Icon, Markdown, html, useAlta, useRpc, useTheme } from "codealta";
-import EmployeeCard, { Avatar } from "./card.js";
+import EmployeeCard, { Avatar, FireAlert } from "./card.js";
 
 const POLL_WORKING = 1500, POLL_IDLE = 5000;
 const MAX_JOB = 4000;   // as plugin.cs takes it
@@ -62,6 +63,7 @@ export default function ChatPanel({ employee, look, onClose, onWorking, onTalk }
     const [error, setError] = useState(null);
     const [editingJob, setEditingJob] = useState(false);
     const [editing, setEditing] = useState(false);
+    const [firing, setFiring] = useState(false);
     const list = useRef(null);
 
     const messages = chat.data?.messages ?? [];
@@ -145,6 +147,7 @@ export default function ChatPanel({ employee, look, onClose, onWorking, onTalk }
                 </div>
                 <${Button} variant="minimal" size="small" icon="id-number" active=${editingJob} intent=${employee.instructions ? "primary" : "none"}
                     title=${employee.instructions ? "Descripción del puesto" : "Sin descripción del puesto: escribir una"} onClick=${() => setEditingJob(!editingJob)} />
+                <${Button} variant="minimal" size="small" icon="blocked-person" intent="danger" title=${`Despedir a ${employee.name}`} onClick=${() => setFiring(true)} />
                 <${Button} variant="minimal" size="small" icon="share" title="Abrir en CodeAlta" onClick=${() => alta.host.openSession(employee.sessionId)} />
                 <${Button} variant="minimal" size="small" icon="cross" title="Cerrar" onClick=${onClose} />
             </div>
@@ -169,5 +172,6 @@ export default function ChatPanel({ employee, look, onClose, onWorking, onTalk }
                 </div>
             </div>
             ${editing && html`<${EmployeeCard} employee=${employee} look=${look} onClose=${() => setEditing(false)} />`}
+            ${firing && html`<${FireAlert} employee=${employee} dark=${theme.dark} onClose=${() => setFiring(false)} />`}
         <//>`;
 }

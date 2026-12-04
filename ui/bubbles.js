@@ -1,10 +1,11 @@
 // What is written over the office, at the same size on the screen at every zoom, after the overlays of the trabajo project: the
 // speech bubbles of the people and the cat, the notes a thing shows when it is used (the hour of the clock, what is in the
-// fridge), the typing dots of an employee at work, the "!" of an employee whose chat has an answer not read yet, and the prompt
-// of what the boss can use with E. Drawn after the name tags, in CSS pixels (render.js, `overlay.after`).
+// fridge), the typing dots of an employee at work, the "!" of an employee whose chat has an answer not read yet, the count of its
+// sub-agents at work the office does not show, and the prompt of what the boss can use with E. Drawn after the name tags, in CSS pixels (render.js, `overlay.after`).
 import { project } from "./iso.js";
 
 const TAG = 24;          // the name tag above a head (render.js): its height and the gap under it
+const SUB_TAG = 18;      // the same for the smaller tag of a sub-agent
 const WRAP = 165;        // the widest line of a bubble
 const LINE = 15;
 
@@ -24,15 +25,15 @@ export function drawOverlays(c, drawn, toScreen, font, sim, now, size) {
         const x = (entry.minX + entry.maxX) / 2;
         const person = entry.person, cat = entry.actor.cat;
         if (person) {
-            // The boss has no name tag: his bubble sits on his head.
-            const top = person.boss ? entry.minY - 2 : entry.minY - TAG - 2;
+            // The boss has no name tag: his bubble sits on his head. A sub-agent's tag is smaller.
+            const top = person.boss ? entry.minY - 2 : entry.minY - (person.sub ? SUB_TAG : TAG) - 2;
             const talking = person.bubble && now < person.bubble.until;
             if (talking) requests.push({ ax: x, ay: top, b: person.bubble });
             else if (person.working) dots(c, x, top - 2, t, person.look.badge?.color ?? "#8d99ae");
-            if (person.unread) {
-                c.font = `700 11px ${font}`;
-                unread(c, x + (c.measureText(person.name).width + 30) / 2 + 8, entry.minY - 15, t, font);
-            }
+            c.font = `700 11px ${font}`;
+            const tagEnd = x + (c.measureText(person.name ?? "").width + 30) / 2;
+            if (person.unread) unread(c, tagEnd + 8, entry.minY - 15, t, font);
+            if (person.extraSubs > 0) more(c, tagEnd + (person.unread ? 26 : 4), entry.minY - 15, person.extraSubs, font);
         } else if (cat?.bubble && now < cat.bubble.until) requests.push({ ax: x, ay: entry.minY, b: cat.bubble });
     }
     for (const note of sim.notes) {
@@ -144,6 +145,20 @@ function unread(c, x, y, t, font) {
     c.textAlign = "center";
     c.textBaseline = "middle";
     c.fillText("!", x, by + 0.5);
+}
+
+// "+2": the sub-agents of an employee at work past those the office shows (subagents.js), in a dark pill after its name tag.
+function more(c, x, y, count, font) {
+    c.font = `700 10px ${font}`;
+    const text = `+${count}`, w = c.measureText(text).width + 10, h = 15;
+    c.fillStyle = "rgba(43,45,66,.85)";
+    c.beginPath();
+    c.roundRect(x, y - h / 2, w, h, h / 2);
+    c.fill();
+    c.fillStyle = "#fff";
+    c.textAlign = "center";
+    c.textBaseline = "middle";
+    c.fillText(text, x + w / 2, y + 0.5);
 }
 
 // The dots of an employee at work, in the color of its badge, in a small pill above its name.

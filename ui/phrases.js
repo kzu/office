@@ -56,6 +56,9 @@ export const BOSS = ["¡Buen trabajo, equipo!", "¿Cómo vamos con eso?", "Hoy i
 export const GREET = ["¡Hola, jefe! 👋", "¡Buenas! 🙂", "Todo en orden por acá 👍", "¡Jefe! ¿Qué necesita?"];
 export const BUSY_GREET = ["¡Hola, jefe! Estoy en algo 💻", "Termino esto y lo atiendo", "¡Un segundo, jefe!"];
 export const CAT = ["¡Miau! 💕", "Mrrr…", "Prrr prrr", "Miau~"];
+// A sub-agent called by an employee, when it sits down and when its turn is over.
+export const SUB_HELLO = ["¡Llegué! ¿Qué hay que hacer?", "¡Manos a la obra! 🛠️", "A ver ese código… 👀", "Me llamaron, acá estoy"];
+export const SUB_DONE = ["¡Listo! Te dejo el resumen 📋", "¡Hecho! ✅", "Terminé, me voy 👋", "Misión cumplida 🫡"];
 
 export function windowLine(hour) {
     if (hour >= 20.5 || hour < 6) return pick(["Ya es de noche… 🌙", "Qué lindas estrellas ✨", "La ciudad brilla de noche", "¿Ya es tan tarde?"]);

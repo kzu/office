@@ -2,7 +2,7 @@
 // cat and the robot vacuum. An employee who is hired comes in by the front door and walks to its desk; one who is fired walks
 // out; the others sit at their desks and, between two stays there, make a coffee, look out of a window, talk with a colleague…
 // (activities.js). One whose chat works goes back to its desk and types; when its chat ends a turn, it cheers and shows a "!" until
-// its chat is opened.
+// its chat is opened. The sub-agents an employee calls come in, sit at its table and leave when done (subagents.js).
 //
 // Positions are in meters of the world (see iso.js); a person stands with its feet at (x, y). `lift` raises a seated person to its
 // seat. Everything here is plain data the view draws. `now` is given to every call (performance.now() in the page), so that the
@@ -16,6 +16,7 @@ import { catActor, createCat } from "./cat.js";
 import { createVacuum, vacuumActor } from "./vacuum.js";
 import { createUse } from "./use.js";
 import { CHEERS, pick } from "./phrases.js";
+import { createSubAgents } from "./subagents.js";
 
 const WALK_SPEED = 1.5;      // meters per second
 const BOSS_SPEED = 110;      // screen pixels per second, the same in every direction of the screen
@@ -57,6 +58,7 @@ export function createSim(layout, walk, now = performance.now()) {
     const cat = (world.cat = createCat(world, now));
     const vacuum = (world.vacuum = createVacuum(world, now));
     const use = createUse(world);
+    const crew = createSubAgents(world);
     let initialized = false, activityKnown = false;
     let target = null;
 
@@ -273,6 +275,14 @@ export function createSim(layout, walk, now = performance.now()) {
             life.run(person, now, dt);
             life.think(person, now);
         }
+        // The sub-agents walk as the employees do, but live no life of the office.
+        for (const person of [...crew.subs.values()]) {
+            blink(person, now);
+            const arrived = step(person, dt, WALK_SPEED);
+            if (person.leaving && !person.path.length) crew.subs.delete(person.id);
+            else if (arrived) arrive(person, now);
+        }
+        crew.update(now);
         life.updatePairs(now);
         cat.update(dt, now);
         vacuum?.update(dt, now);
@@ -317,7 +327,7 @@ export function createSim(layout, walk, now = performance.now()) {
     // What the view draws: the people with the state drawCharacter takes.
     function figures(now) {
         const t = now / 1000;
-        return [boss, ...people.values()].map(person => {
+        return [boss, ...people.values(), ...crew.subs.values()].map(person => {
             const still = !person.moving;
             const waving = still && person.waveUntil && now < person.waveUntil;
             const cheering = still && person.cheerUntil && now < person.cheerUntil && person.pose !== "lie";
@@ -358,11 +368,14 @@ export function createSim(layout, walk, now = performance.now()) {
             const seated = !person.path.length && Math.hypot(person.x - person.desk.x, person.y - person.desk.y) < 0.05;
             states.set(person.employee.deskId, person.working ? "work" : seated ? "on" : "away");
         }
+        crew.deskStates(states);
         return states;
     }
 
     return {
         syncStaff, setWorking, setActivity, seen, talk, update, figures, actors, desks: deskStates, lights, boss, people,
+        // The sub-agents of the staff as the plugin sends them (see subagents.js), and the people that show them.
+        syncSubAgents: crew.sync, subAgents: crew.subs,
         fx: world.fx, marks: { ink: world.ink, wiggles: world.wiggles },
         get notes() { return world.notes; },
         get target() { return target; },

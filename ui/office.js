@@ -6,7 +6,8 @@
 // canvas with the people of sim.js: the boss, whom W A S D or the arrows walk once the office has the focus, and the employees.
 // **Contratar** (hire.js) adds an employee: a chat of CodeAlta at a free desk, who comes in by the door. A click on an employee or on
 // its desk opens a panel to talk to it in the office (chat.js); a click on a thing (the coffee machine, a plant, the cat…) makes it
-// react, and E uses what is near the boss (use.js). The plugin tells which employees work and which have an answer not read.
+// react, and E uses what is near the boss (use.js). The plugin tells which employees work, which have an answer not read, and which
+// sub-agents they called are at work: those come in, sit at their employee's table and leave when done (subagents.js).
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, ButtonGroup, Callout, Tag } from "@blueprintjs/core";
 import { html, useAlta, useRpc, useStream, useTheme, useVisible } from "codealta";
@@ -64,6 +65,7 @@ export default function Office() {
     useEffect(() => {
         if (!sim || !snapshot) return;
         sim.setActivity(snapshot.busy, snapshot.unread, performance.now());
+        sim.syncSubAgents(snapshot.subAgents, snapshot.staff, performance.now());
         if (talkingTo && snapshot.unread?.includes(talkingTo)) markSeen(talkingTo);
     }, [sim, snapshot]);
     const markSeen = (sessionId) => {
@@ -131,6 +133,7 @@ export default function Office() {
         const [x, y] = point;
         const figure = [...drawn.current].reverse().find(f => f.person && !f.person.boss && x >= f.minX && x <= f.maxX && y >= f.minY && y <= f.maxY);
         if (figure?.person.employee) return { employee: figure.person.employee };
+        if (figure?.person.sub) return { sub: figure.person.sub };
         const current = currentView();
         let thing = null, best = Infinity;
         for (const candidate of sim?.clickable() ?? []) {
@@ -170,9 +173,9 @@ export default function Office() {
         const room = roomAtPoint(layout, wx, wy);
         const tile = room ? { x: Math.floor(wx), y: Math.floor(wy) } : null;
         const hit = hitAt(point);
-        const employee = hit?.employee ?? null, thing = hit?.thing ? hit.thing.click ?? hit.thing.label : null;
-        setHover(previous => (previous?.room === room && previous?.tile?.x === tile?.x && previous?.tile?.y === tile?.y && previous?.employee === employee && previous?.thing === thing
-            ? previous : { room, tile, employee, thing }));
+        const employee = hit?.employee ?? null, sub = hit?.sub ?? null, thing = hit?.thing ? hit.thing.click ?? hit.thing.label : null;
+        setHover(previous => (previous?.room === room && previous?.tile?.x === tile?.x && previous?.tile?.y === tile?.y && previous?.employee === employee
+            && previous?.sub === sub && previous?.thing === thing ? previous : { room, tile, employee, sub, thing }));
     };
     // A click that did not drag opens the talk with the employee under the pointer, or uses the thing there.
     const onPointerUp = (event) => {
@@ -208,6 +211,8 @@ export default function Office() {
                 <span className="alta-muted" style=${{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", textAlign: "right" }}>
                     ${hover?.employee
                         ? `${hover.employee.name} · ${hover.employee.provider}:${hover.employee.model}${hover.employee.effort ? "@" + hover.employee.effort : ""} · click to talk`
+                        : hover?.sub
+                            ? `${hover.sub.title || "Sub-agent"} · sub-agent of ${staff.find(e => e.sessionId === hover.sub.employeeId)?.name ?? "an employee"} · ${[hover.sub.provider, hover.sub.model].filter(Boolean).join(":")}`
                         : hover?.thing
                             ? `${hover.thing} · click`
                             : hover?.room

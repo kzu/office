@@ -50,6 +50,83 @@ export function lookFor(employee) {
     };
 }
 
+// The makers of the models (the brands of ui/model-chip.js), as the sub-agents wear them: a color and a mark, a sign where the
+// maker has a well known one (the spark of Claude, the star of Gemini), else its letter.
+const BRANDS = {
+    anthropic: { color: "#d97757", mark: "spark" },
+    openai: { color: "#10a37f", letter: "O" },
+    google: { color: "#4285f4", mark: "star" },
+    xai: { color: "#1d1d1f", letter: "X" },
+    mistral: { color: "#fa520f", letter: "M" },
+    deepseek: { color: "#4d6bfe", letter: "D" },
+    meta: { color: "#0866ff", letter: "M" },
+};
+// The maker of the models of a provider of CodeAlta: for a sub-agent whose brand the plugin has not read yet.
+const PROVIDER_BRANDS = { claude: "anthropic", anthropic: "anthropic", codex: "openai", openai: "openai", gemini: "google", "antigravity-acp": "google", grok: "xai", "grok-build": "xai", mistral: "mistral" };
+const CAP_HAIRS = [0, 2, 3, 4, 7];   // the styles a cap fits on: no bun, no afro, no spikes through it
+
+/** The brand of a sub-agent ({ brand, provider } of plugin.cs) as a badge: { letter, mark?, color }. */
+export function brandBadge(sub) {
+    const id = sub.brand ?? PROVIDER_BRANDS[sub.provider] ?? sub.provider ?? "?";
+    const known = BRANDS[id];
+    return known ? { letter: known.letter ?? "", mark: known.mark, color: known.color } : { letter: id[0].toUpperCase(), color: SHIRTS[hash(id) % SHIRTS.length] };
+}
+
+// The look of a sub-agent: a T-shirt and a cap in the color of the maker of its model, its mark on both, and the rest from its session.
+export function lookForSubAgent(sub) {
+    const h = hash(sub.sessionId);
+    const badge = brandBadge(sub);
+    return {
+        shirt: badge.color, tee: true, logo: badge, cap: { color: badge.color, badge },
+        skin: SKINS[(h >>> 3) % SKINS.length],
+        hair: HAIRS[(h >>> 5) % HAIRS.length],
+        hairStyle: CAP_HAIRS[h % CAP_HAIRS.length],
+        glasses: (h >>> 4) % 5 === 0,
+        pants: PANTS[(h >>> 7) % PANTS.length],
+        shoes: SHOES[(h >>> 11) % SHOES.length],
+        badge,
+    };
+}
+
+/**
+ * A badge: a disc of its color with its mark or letter in white, centered at (x, y) with the radius `r`. `flip` is true where the
+ * drawing is mirrored, so that a letter still reads.
+ */
+export function drawBadge(c, badge, x, y, r, flip = false) {
+    c.fillStyle = badge.color;
+    circle(c, x, y, r);
+    c.fill();
+    c.save();
+    c.translate(x, y);
+    if (flip) c.scale(-1, 1);
+    c.fillStyle = c.strokeStyle = "#fff";
+    if (badge.mark === "spark") {
+        // Eight rays from the middle.
+        c.lineWidth = r * 0.24;
+        c.lineCap = "round";
+        for (let i = 0; i < 8; i++) {
+            const a = i * Math.PI / 4 + Math.PI / 8;
+            line(c, Math.cos(a) * r * 0.18, Math.sin(a) * r * 0.18, Math.cos(a) * r * 0.66, Math.sin(a) * r * 0.66);
+        }
+    } else if (badge.mark === "star") {
+        // Four points with curved sides.
+        const o = r * 0.68, i = r * 0.1;
+        c.beginPath();
+        c.moveTo(0, -o);
+        c.quadraticCurveTo(i, -i, o, 0);
+        c.quadraticCurveTo(i, i, 0, o);
+        c.quadraticCurveTo(-i, i, -o, 0);
+        c.quadraticCurveTo(-i, -i, 0, -o);
+        c.fill();
+    } else {
+        c.font = `bold ${(r * 1.6).toFixed(1)}px system-ui, sans-serif`;
+        c.textAlign = "center";
+        c.textBaseline = "middle";
+        c.fillText(badge.letter, 0, r * 0.07);
+    }
+    c.restore();
+}
+
 // ---- Helpers ------------------------------------------------------------------------------------------------------------------
 
 function rgb(hex) {
@@ -213,9 +290,19 @@ function body(c, look, st) {
     const shoulderR = [tw - 1, torsoTop + 4];
     const arm = (s, h) => {
         if (!h) return;
-        c.strokeStyle = sleeve;
         c.lineWidth = 4.6;
-        line(c, s[0], s[1], h[0], h[1]);
+        if (look.tee) {
+            // A T-shirt: a short sleeve, then the bare arm.
+            const mx = s[0] + (h[0] - s[0]) * 0.42, my = s[1] + (h[1] - s[1]) * 0.42;
+            c.strokeStyle = look.skin;
+            line(c, mx, my, h[0], h[1]);
+            c.strokeStyle = sleeve;
+            c.lineWidth = 5.4;
+            line(c, s[0], s[1], mx, my);
+        } else {
+            c.strokeStyle = sleeve;
+            line(c, s[0], s[1], h[0], h[1]);
+        }
         c.fillStyle = look.skin;
         circle(c, h[0], h[1], 2.6);
         c.fill();
@@ -290,24 +377,56 @@ function body(c, look, st) {
                 c.fill();
             }
         }
-        if (look.badge) {
+        if (look.logo) {
+            // The mark of the maker, large on the chest and on the back, as on a team's shirt.
+            const bx = front ? T * 0.45 : 0, by = torsoTop + 7.5;
+            c.fillStyle = "#fff";
+            circle(c, bx, by, 5.6);
+            c.fill();
+            drawBadge(c, look.logo, bx, by, 4.5, flip);
+        } else if (look.badge) {
             const bx = front ? -4 + T * 0.3 : 0;
             const by = torsoTop + (front ? 8 : 7);
             c.fillStyle = "#fff";
             circle(c, bx, by, 4.4);
             c.fill();
-            c.fillStyle = look.badge.color;
-            circle(c, bx, by, 3.4);
+            drawBadge(c, look.badge, bx, by + 0.3, 3.4, flip);
+        }
+    };
+
+    // A cap on the head: the crown, its button, and the visor toward the side the face looks, with the mark of the maker on its front
+    // panel; from behind, the strap over the hair.
+    const cap = () => {
+        const k = look.cap;
+        if (!k) return;
+        const cx = front ? T * 0.35 : 0, base = headY - 1.6, r = R + 1.3;
+        const dark = shade(k.color, k.color === "#1d1d1f" ? 0.22 : -0.22);
+        c.fillStyle = k.color;
+        c.beginPath();
+        c.moveTo(cx - r, base);
+        c.arc(cx, base, r, Math.PI, 0);
+        c.quadraticCurveTo(cx, base + 2.2, cx - r, base);
+        c.fill();
+        c.fillStyle = "rgba(255,255,255,.16)";
+        ell(c, cx - 3.5, base - r * 0.62, 3.6, 1.8, -0.4);
+        c.fill();
+        c.fillStyle = dark;
+        circle(c, cx, base - r + 0.2, 1.5);
+        c.fill();
+        if (front) {
+            c.fillStyle = dark;
+            ell(c, cx + T * 0.8 + 2.6, base + 1.1, R * 0.92, 2.5, 0.06);
             c.fill();
-            c.save();
-            c.translate(bx, by + 0.3);
-            if (flip) c.scale(-1, 1);
             c.fillStyle = "#fff";
-            c.font = "bold 5.5px system-ui, sans-serif";
-            c.textAlign = "center";
-            c.textBaseline = "middle";
-            c.fillText(look.badge.letter, 0, 0);
-            c.restore();
+            circle(c, cx + T * 0.35, base - 5.2, 3.9);
+            c.fill();
+            drawBadge(c, k.badge, cx + T * 0.35, base - 5.2, 3.1, flip);
+        } else {
+            c.fillStyle = look.hair;
+            ell(c, cx, base + 0.2, 3, 1.7);
+            c.fill();
+            c.fillStyle = dark;
+            c.fillRect(cx - 3.6, base - 1.6, 7.2, 1.4);
         }
     };
 
@@ -513,6 +632,7 @@ function body(c, look, st) {
         head();
         hairBack();
         hairFront();
+        cap();
         if (armsUp) {
             arm(shoulderL, hl);
             arm(shoulderR, hr);
@@ -531,6 +651,7 @@ function body(c, look, st) {
     head();
     face();
     hairFront();
+    cap();
     if (armsUp) {
         arm(shoulderL, hl);
         arm(shoulderR, hr);

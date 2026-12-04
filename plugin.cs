@@ -69,13 +69,23 @@ public sealed class OfficePlugin : PluginBase
         }) with { Label = "Office: open" };
     }
 
-    // Which employees work, from the events of their chats, whether their panel is open or not: an event of a run (a message, a tool,
-    // its text coming) says it works, and the chat going idle that its turn ended, which leaves an answer to read. Cheap: a lookup in
-    // the staff for each event, and the office is sent again only when that changes.
+    // Which employees and sub-agents work, from the events of their sessions, whether a panel is open or not: an event of a run (a
+    // message, a tool, its text coming) says it works, and the session going idle that its turn ended, which leaves an employee an
+    // answer to read. A session whose parent is an employee's chat or one of its sub-agents is taken as a sub-agent of that employee
+    // (`Observe`): each session is judged once, by the metadata of its event when there is some (CodeAlta 4.5.4 gives none), else by
+    // reading its status in the background. Cheap: lookups under a lock for each event, and the office is sent again only when
+    // something changes.
     public override ValueTask OnAgentEventAsync(PluginAgentEventContext context, CancellationToken cancellationToken = default)
     {
+        var session = context.Session;
+        if (_state.Observe(context.Event.SessionId, session is null ? null : new SessionFacts(session.ParentSessionId, session.ProviderKey, session.ModelId)))
+            _lookups.Writer.TryWrite(context.Event.SessionId);
+
         switch (context.Event)
         {
+            case AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.TitleChanged or AgentSessionUpdateKind.ModelChanged } changed when _state.IsSubAgent(changed.SessionId):
+                _lookups.Writer.TryWrite(changed.SessionId);
+                break;
             case AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle } idle:
                 _state.SetBusy(idle.SessionId, false, turnEnded: true);
                 break;
@@ -90,6 +100,92 @@ public sealed class OfficePlugin : PluginBase
         return ValueTask.CompletedTask;
     }
 
+    // ---- Sub-agents ---------------------------------------------------------------------------------------------------------
+    // What the events do not carry (the title of a sub-agent, the maker of its model) is read in the background, one session at a
+    // time; first, once, the sub-agents that exist already (a reload, a restart), so that one at work then shows at once.
+
+    private readonly Channel<string> _lookups = Channel.CreateUnbounded<string>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly Dictionary<string, string?> _brands = [];   // "provider:model" → the maker of the model; read by the worker only
+
+    public override ValueTask OnActivatedAsync(CancellationToken cancellationToken = default)
+    {
+        Tasks.Run("office-subagents", async token =>
+        {
+            await Quietly(() => SeedSubAgentsAsync(token), token);
+            await foreach (var sessionId in _lookups.Reader.ReadAllAsync(token)) await Quietly(() => LookUpAsync(sessionId, token), token);
+        });
+        return ValueTask.CompletedTask;
+    }
+
+    // A failed read (CodeAlta busy, a session just deleted) costs a title or a logo, not the worker.
+    private static async ValueTask Quietly(Func<ValueTask> work, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await work();
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    // The sessions under the chats of the staff, at any depth, from one list of the sessions that are not archived.
+    private async ValueTask SeedSubAgentsAsync(CancellationToken cancellationToken)
+    {
+        var (_, records) = await AltaAsync(["session", "list", "--limit", "2000"], cancellationToken);
+        var children = records.Where(record => Text(record, "type") == "alta.session.item" && Text(record, "sessionId") is not null && Text(record, "parentSessionId") is not null)
+            .ToLookup(record => Text(record, "parentSessionId")!);
+        var found = new List<OfficeSubAgent>();
+        foreach (var employee in _state.Read().Staff)
+        {
+            var queue = new Queue<string>([employee.SessionId]);
+            while (queue.TryDequeue(out var parent))
+            {
+                foreach (var child in children[parent])
+                {
+                    var (provider, model) = ModelOf(child);
+                    var sub = new OfficeSubAgent(Text(child, "sessionId")!, employee.SessionId, Text(child, "title") ?? "", provider, model, null, IsRunning(child));
+                    found.Add(sub with { Brand = await BrandAsync(provider, model, cancellationToken) });
+                    queue.Enqueue(sub.SessionId);
+                }
+            }
+        }
+
+        _state.AddSubAgents(found);
+    }
+
+    // A session to read: a sub-agent just seen (its title, its model), or one whose events carry no metadata (is it a sub-agent?).
+    private async ValueTask LookUpAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        var (_, records) = await AltaAsync(["session", "status", sessionId], cancellationToken);
+        var status = records.FirstOrDefault(record => Text(record, "type") == "alta.session.status");
+        if (status.ValueKind != JsonValueKind.Object) return;
+        var (provider, model) = ModelOf(status);
+        _state.Learn(sessionId, Text(status, "parentSessionId"), Text(status, "title") ?? "", provider, model, await BrandAsync(provider, model, cancellationToken), IsRunning(status));
+    }
+
+    // The maker of a model (`anthropic`, `openai`, `google`, `xai`…), for the colors and the mark a sub-agent wears; read once a model.
+    private async ValueTask<string?> BrandAsync(string? provider, string? model, CancellationToken cancellationToken)
+    {
+        if (provider is null || model is null) return null;
+        var key = $"{provider}:{model}";
+        if (_brands.TryGetValue(key, out var known)) return known;
+        var (exitCode, records) = await AltaAsync(["model", "show", key], cancellationToken);
+        var item = records.FirstOrDefault(record => Text(record, "type") == "alta.model.item");
+        var brand = exitCode == 0 && item.ValueKind == JsonValueKind.Object && item.TryGetProperty("capabilities", out var capabilities) ? Text(capabilities, "modelsDevProviderId") : null;
+        return _brands[key] = brand;
+    }
+
+    private static (string? Provider, string? Model) ModelOf(JsonElement session)
+    {
+        var selection = session.TryGetProperty("modelSelection", out var value) ? value : default;
+        return (Text(selection, "providerKey") ?? Text(session, "providerKey"), Text(selection, "modelId"));
+    }
+
+    private static bool IsRunning(JsonElement session)
+        => session.TryGetProperty("isRunning", out var flag) && flag.ValueKind == JsonValueKind.True
+            || session.TryGetProperty("queuedPromptCount", out var queued) && queued.TryGetInt32(out var count) && count > 0;
+
     // The chat of an employee is told who it is and the projects it works on, with each prompt: its history can stay empty.
     public override IEnumerable<PluginSystemPromptContribution> GetSystemPromptContributions()
     {
@@ -97,7 +193,21 @@ public sealed class OfficePlugin : PluginBase
             new ValueTask<string?>(context.SessionId is { } sessionId && _state.EmployeeOf(sessionId) is { } employee ? Briefing(employee) : null));
     }
 
+    // Who the employee is and its projects, then the instructions the boss gave it when hiring it, if any.
     private static string Briefing(OfficeEmployee employee)
+        => string.IsNullOrWhiteSpace(employee.Instructions)
+            ? Job(employee)
+            : $"""
+                {Job(employee)}
+
+                ## Your boss's instructions for you
+
+                Your boss gave you these instructions when hiring you. Follow them in all your work, unless a task of your boss says otherwise:
+
+                {employee.Instructions.Trim()}
+                """;
+
+    private static string Job(OfficeEmployee employee)
     {
         var projects = employee.Projects ?? [];
         if (projects.Count == 0)
@@ -155,11 +265,11 @@ public sealed class OfficePlugin : PluginBase
             return result.Requested ? 0 : 1;
         });
 
-        var layout = new AltaCommand("layout", "Prints the rooms, openings, furniture and desks of the office, and who sits where, as JSON.") { new CommandUsage(), new HelpOption() };
+        var layout = new AltaCommand("layout", "Prints the rooms, openings, furniture and desks of the office, who sits where, and the sub-agents of the staff seen at work, as JSON.") { new CommandUsage(), new HelpOption() };
         layout.Add((_, _) =>
         {
             var snapshot = _state.Read();
-            context.Stdout.WriteLine(JsonSerializer.Serialize(new { type = "alta.office.layout", revision = snapshot.Revision, layout = snapshot.Layout, staff = snapshot.Staff }, OfficeJson.Options));
+            context.Stdout.WriteLine(JsonSerializer.Serialize(new { type = "alta.office.layout", revision = snapshot.Revision, layout = snapshot.Layout, staff = snapshot.Staff, subAgents = snapshot.SubAgents }, OfficeJson.Options));
             return ValueTask.FromResult(0);
         });
 
@@ -194,6 +304,8 @@ public sealed class OfficePlugin : PluginBase
 
     // ---- Hiring ------------------------------------------------------------------------------------------------------------
     // An employee is a chat of CodeAlta (a global session) on the model the user chose, and a desk of the office.
+
+    private const int MaxInstructions = 4000;   // the instructions go with every prompt of the chat: a page at most
 
     // The providers configured in CodeAlta, each with its models and the efforts of each model.
     private async ValueTask<HiringOptions> ReadHiringOptionsAsync(CancellationToken cancellationToken)
@@ -251,6 +363,8 @@ public sealed class OfficePlugin : PluginBase
         var wanted = request.ProjectIds ?? [];
         var projects = wanted.Count == 0 ? [] : (await ReadProjectsAsync(cancellationToken)).Where(project => wanted.Contains(project.Id)).ToList();
         if (projects.Count != wanted.Distinct().Count()) throw new PluginRpcException("unknown_project", "A chosen project is no longer a project of CodeAlta.");
+        var instructions = string.IsNullOrWhiteSpace(request.Instructions) ? null : request.Instructions.Trim();
+        if (instructions?.Length > MaxInstructions) throw new PluginRpcException("invalid_instructions", $"The instructions have {MaxInstructions} characters at most.");
 
         List<string> args = ["session", "create", "--global", "--title", name, "--provider", request.Provider, "--model", request.Model];
         if (!string.IsNullOrWhiteSpace(request.Effort)) args.AddRange(["--reasoning", request.Effort]);
@@ -262,7 +376,8 @@ public sealed class OfficePlugin : PluginBase
             throw new PluginRpcException("hire_failed", message);
         }
 
-        var employee = _state.Hire(name, sessionId, request.Provider, request.Model, string.IsNullOrWhiteSpace(request.Effort) ? null : request.Effort, projects);
+        var employee = _state.Hire(new OfficeEmployee(name, sessionId, "", request.Provider, request.Model, string.IsNullOrWhiteSpace(request.Effort) ? null : request.Effort,
+            DateTimeOffset.UtcNow, projects, instructions));
         await Services.State.WriteJsonAsync(PluginStateScope.User, StaffKey, _state.Read().Staff, cancellationToken);
         return employee;
     }
@@ -314,9 +429,7 @@ public sealed class OfficePlugin : PluginBase
         }
 
         var (_, status) = await AltaAsync(["session", "status", employee.SessionId], cancellationToken);
-        var running = status.Any(record => record.TryGetProperty("isRunning", out var flag) && flag.ValueKind == JsonValueKind.True
-            || record.TryGetProperty("queuedPromptCount", out var queued) && queued.TryGetInt32(out var count) && count > 0);
-        return new ChatView(messages, running);
+        return new ChatView(messages, status.Any(IsRunning));
     }
 
     // A prompt from the boss, recorded as the user's own; queued when the employee is still working on the previous one.
@@ -392,14 +505,18 @@ public sealed class OfficePlugin : PluginBase
     /// A hire asked by the form. <paramref name="Effort"/> empty keeps the default effort of the model; <paramref name="ProjectIds"/> are
     /// the projects of CodeAlta assigned to the employee, none or several.
     /// </summary>
-    public sealed record HireRequest(string? Name, string? Provider, string? Model, string? Effort, IReadOnlyList<string>? ProjectIds);
+    public sealed record HireRequest(string? Name, string? Provider, string? Model, string? Effort, IReadOnlyList<string>? ProjectIds, string? Instructions = null);
 
     /// <summary>
     /// What the canvas draws: the layout, who sits where, and the revision that changes with them; which employees work
-    /// (<paramref name="Busy"/>) and which have an answer not read yet (<paramref name="Unread"/>), by session id, which change
-    /// without a new revision.
+    /// (<paramref name="Busy"/>) and which have an answer not read yet (<paramref name="Unread"/>), by session id, and the sub-agents
+    /// of the staff seen at work since the plugin started (<paramref name="SubAgents"/>), which change without a new revision.
     /// </summary>
-    public sealed record OfficeSnapshot(int Revision, OfficeLayout Layout, IReadOnlyList<OfficeEmployee> Staff, IReadOnlyList<string> Busy, IReadOnlyList<string> Unread);
+    public sealed record OfficeSnapshot(int Revision, OfficeLayout Layout, IReadOnlyList<OfficeEmployee> Staff, IReadOnlyList<string> Busy, IReadOnlyList<string> Unread,
+        IReadOnlyList<OfficeSubAgent> SubAgents);
+
+    /// <summary>What the metadata of an event tells of its session: its parent, and the model it runs on.</summary>
+    private sealed record SessionFacts(string? ParentSessionId, string? Provider, string? Model);
 
     // The state of the office, and the streams that follow it: the layout and the staff.
     private sealed class OfficeState(OfficeLayout layout)
@@ -410,6 +527,11 @@ public sealed class OfficePlugin : PluginBase
         private List<OfficeEmployee> _staff = [];
         private readonly HashSet<string> _busy = [];
         private readonly HashSet<string> _unread = [];
+        // Every session under the chats of the staff (by session id), and those of them seen at work since the plugin started, which
+        // the canvas gets: the others only tell whose a deeper session is. Strangers are the sessions known not to be of the office.
+        private readonly Dictionary<string, OfficeSubAgent> _subAgents = [];
+        private readonly List<string> _seen = [];
+        private readonly HashSet<string> _strangers = [];
         private int _revision = 1;
 
         public void Load(List<OfficeEmployee> staff)
@@ -431,18 +553,108 @@ public sealed class OfficePlugin : PluginBase
             lock (_gate) return Snapshot();
         }
 
-        // An employee starts or stops working; one that stops at the end of a turn has an answer to read.
+        // An employee or a sub-agent starts or stops working; an employee that stops at the end of a turn has an answer to read.
         public void SetBusy(string? sessionId, bool busy, bool turnEnded)
         {
             if (sessionId is null) return;
             lock (_gate)
             {
+                if (_subAgents.TryGetValue(sessionId, out var sub))
+                {
+                    if (sub.Running == busy) return;
+                    _subAgents[sessionId] = sub with { Running = busy };
+                    if (busy && !_seen.Contains(sessionId)) _seen.Add(sessionId);
+                    Publish();
+                    return;
+                }
+
                 if (!_staff.Exists(employee => employee.SessionId == sessionId)) return;
                 if (!(busy ? _busy.Add(sessionId) : _busy.Remove(sessionId))) return;
                 if (!busy && turnEnded) _unread.Add(sessionId);
                 Publish();
             }
         }
+
+        // A session of an event: true when it is to be read in the background, because it just became a sub-agent (its title and the
+        // maker of its model are not in the event) or because the event did not say its parent. A session is judged once.
+        public bool Observe(string? sessionId, SessionFacts? facts)
+        {
+            if (sessionId is null) return false;
+            lock (_gate)
+            {
+                if (_subAgents.ContainsKey(sessionId) || _strangers.Contains(sessionId) || _staff.Exists(employee => employee.SessionId == sessionId)) return false;
+                if (facts is null)
+                {
+                    _strangers.Add(sessionId);   // until the background read finds its parent
+                    return true;
+                }
+
+                if (OwnerLocked(facts.ParentSessionId) is not { } owner)
+                {
+                    _strangers.Add(sessionId);
+                    return false;
+                }
+
+                _subAgents[sessionId] = new OfficeSubAgent(sessionId, owner, "", facts.Provider, facts.Model, null, false);
+                return true;
+            }
+        }
+
+        public bool IsSubAgent(string sessionId)
+        {
+            lock (_gate) return _subAgents.ContainsKey(sessionId);
+        }
+
+        // What the background read of a session found: the details of a sub-agent, or a session the event did not place whose parent is
+        // of the office. Whether it works is the events' to say, but for a session they had not placed.
+        public void Learn(string sessionId, string? parentId, string title, string? provider, string? model, string? brand, bool running)
+        {
+            lock (_gate)
+            {
+                if (_subAgents.TryGetValue(sessionId, out var known))
+                {
+                    var next = known with { Title = title, Provider = provider ?? known.Provider, Model = model ?? known.Model, Brand = brand ?? known.Brand };
+                    if (next == known) return;
+                    _subAgents[sessionId] = next;
+                }
+                else
+                {
+                    if (OwnerLocked(parentId) is not { } owner) return;
+                    _strangers.Remove(sessionId);
+                    _subAgents[sessionId] = new OfficeSubAgent(sessionId, owner, title, provider, model, brand, running);
+                    if (running) _seen.Add(sessionId);
+                }
+
+                if (_seen.Contains(sessionId)) Publish();
+            }
+        }
+
+        // The sub-agents that existed when the plugin started; one the events know already keeps what they said of it.
+        public void AddSubAgents(IEnumerable<OfficeSubAgent> found)
+        {
+            lock (_gate)
+            {
+                var changed = false;
+                foreach (var sub in found)
+                {
+                    if (_subAgents.ContainsKey(sub.SessionId) || !_staff.Exists(employee => employee.SessionId == sub.EmployeeId)) continue;
+                    _strangers.Remove(sub.SessionId);
+                    _subAgents[sub.SessionId] = sub;
+                    if (!sub.Running) continue;
+                    _seen.Add(sub.SessionId);
+                    changed = true;
+                }
+
+                if (changed) Publish();
+            }
+        }
+
+        // The employee a session works for: itself for the chat of an employee, else the employee of the sub-agent.
+        private string? OwnerLocked(string? sessionId)
+            => sessionId is null ? null
+                : _staff.Exists(employee => employee.SessionId == sessionId) ? sessionId
+                : _subAgents.TryGetValue(sessionId, out var sub) ? sub.EmployeeId
+                : null;
 
         // The boss opened the chat of an employee in the office: its answer is read.
         public bool Seen(string sessionId)
@@ -479,18 +691,27 @@ public sealed class OfficePlugin : PluginBase
                 _staff = _staff.Where(other => other.SessionId != employee.SessionId).ToList();
                 _busy.Remove(employee.SessionId);
                 _unread.Remove(employee.SessionId);
+                // Its sub-agents leave with it; their sessions are strangers to the office from now on.
+                foreach (var sub in _subAgents.Values.Where(sub => sub.EmployeeId == employee.SessionId).ToList())
+                {
+                    _subAgents.Remove(sub.SessionId);
+                    _seen.Remove(sub.SessionId);
+                    _strangers.Add(sub.SessionId);
+                }
+
                 _revision++;
                 Publish();
             }
         }
 
-        public OfficeEmployee Hire(string name, string sessionId, string provider, string model, string? effort, IReadOnlyList<OfficeProject> projects)
+        // The employee takes the first free desk, whatever desk it was given.
+        public OfficeEmployee Hire(OfficeEmployee hired)
         {
             OfficeEmployee employee;
             lock (_gate)
             {
                 var desk = FreeDeskLocked() ?? throw new PluginRpcException("office_full", "Every desk of the office is taken.");
-                employee = new OfficeEmployee(name, sessionId, desk, provider, model, effort, DateTimeOffset.UtcNow, projects);
+                employee = hired with { DeskId = desk };
                 _staff = [.. _staff, employee];
                 _revision++;
                 Publish();
@@ -506,7 +727,7 @@ public sealed class OfficePlugin : PluginBase
             foreach (var watcher in _watchers) watcher.Writer.TryWrite(snapshot);
         }
 
-        private OfficeSnapshot Snapshot() => new(_revision, _layout, _staff.ToList(), _busy.ToList(), _unread.ToList());
+        private OfficeSnapshot Snapshot() => new(_revision, _layout, _staff.ToList(), _busy.ToList(), _unread.ToList(), _seen.Select(id => _subAgents[id]).ToList());
 
         // The desks of the staff, in the order of the layout; the lead's desk is the user's.
         private string? FreeDeskLocked() => _layout.Desks.Select(desk => desk.Id).FirstOrDefault(id => id != "desk-lead" && IsFree(id));
@@ -531,7 +752,19 @@ public sealed class OfficePlugin : PluginBase
                 foreach (var employee in snapshot.Staff)
                 {
                     var projects = employee.Projects is { Count: > 0 } list ? string.Join(", ", list.Select(project => project.Name)) : "no project";
-                    text.Append($"- **{employee.Name}** at `{employee.DeskId}`: {employee.Provider}:{employee.Model}{(employee.Effort is null ? "" : "@" + employee.Effort)}, {projects}, session `{employee.SessionId}`\n");
+                    var instructions = string.IsNullOrWhiteSpace(employee.Instructions) ? "" : ", with custom instructions";
+                    text.Append($"- **{employee.Name}** at `{employee.DeskId}`: {employee.Provider}:{employee.Model}{(employee.Effort is null ? "" : "@" + employee.Effort)}, {projects}{instructions}, session `{employee.SessionId}`\n");
+                }
+            }
+
+            var working = snapshot.SubAgents.Where(sub => sub.Running).ToList();
+            if (working.Count > 0)
+            {
+                text.Append("\n## Sub-agents at work\n\n");
+                foreach (var sub in working)
+                {
+                    var employee = snapshot.Staff.FirstOrDefault(employee => employee.SessionId == sub.EmployeeId)?.Name ?? sub.EmployeeId;
+                    text.Append($"- **{(sub.Title.Length > 0 ? sub.Title : "untitled")}** for {employee}: {sub.Provider}:{sub.Model}{(sub.Brand is null ? "" : $" ({sub.Brand})")}, session `{sub.SessionId}`\n");
                 }
             }
 
@@ -586,17 +819,26 @@ public sealed record OfficeFurniture(string Id, string Kind, double X, double Y,
 
 /// <summary>
 /// A desk where a session will sit. <paramref name="Facing"/> is where the person at the desk looks; <paramref name="SeatX"/> and
-/// <paramref name="SeatY"/> are the center of the chair.
+/// <paramref name="SeatY"/> are the center of the chair. The desks of one <paramref name="Table"/> stand together: the sub-agents of an
+/// employee sit at the free desks of its table.
 /// </summary>
-public sealed record OfficeDesk(string Id, string Room, double X, double Y, double Width, double Depth, string Facing, double SeatX, double SeatY);
+public sealed record OfficeDesk(string Id, string Room, double X, double Y, double Width, double Depth, string Facing, double SeatX, double SeatY, string Table);
 
 /// <summary>
 /// An employee: a chat of CodeAlta (<paramref name="SessionId"/>, a global session titled with the name) on a model, sitting at a desk,
-/// and the projects of CodeAlta it works on (null for an employee saved before projects were assigned: none).
+/// the projects of CodeAlta it works on (null for an employee saved before projects were assigned: none), and the instructions the
+/// boss gave it when hiring it (null: none, also for an employee saved before there were any).
 /// <paramref name="Effort"/> is null when the model keeps its default reasoning effort.
 /// </summary>
 public sealed record OfficeEmployee(string Name, string SessionId, string DeskId, string Provider, string Model, string? Effort, DateTimeOffset HiredAt,
-    IReadOnlyList<OfficeProject>? Projects = null);
+    IReadOnlyList<OfficeProject>? Projects = null, string? Instructions = null);
+
+/// <summary>
+/// A sub-agent of an employee: a session its chat created, or one of theirs (<paramref name="EmployeeId"/> is the session of that
+/// chat), on a model of its own; <paramref name="Brand"/> is the maker of that model (<c>anthropic</c>, <c>openai</c>…, null until
+/// read), and <paramref name="Running"/> whether it works on a prompt.
+/// </summary>
+public sealed record OfficeSubAgent(string SessionId, string EmployeeId, string Title, string? Provider, string? Model, string? Brand, bool Running);
 
 /// <summary>A project of CodeAlta: its id, its name and its folder.</summary>
 public sealed record OfficeProject(string Id, string Name, string Path);
@@ -626,18 +868,20 @@ internal static class OfficeLayouts
         ];
 
         var desks = new List<OfficeDesk>();
-        // Four clusters of four desks in the open space: two desks face the back wall, two face the camera.
-        foreach (var (clusterX, clusterY) in new[] { (1.0, 2.0), (7.0, 2.0), (1.0, 6.5), (7.0, 6.5) })
+        // Four tables of four desks in the open space: two desks face the back wall, two face the camera.
+        var tables = new[] { (1.0, 2.0), (7.0, 2.0), (1.0, 6.5), (7.0, 6.5) };
+        for (var table = 0; table < tables.Length; table++)
         {
+            var (tableX, tableY) = tables[table];
             for (var column = 0; column < 2; column++)
             {
-                var x = clusterX + column * 2;
-                desks.Add(Desk($"desk-{desks.Count + 1}", "open", x, clusterY, "s"));
-                desks.Add(Desk($"desk-{desks.Count + 1}", "open", x, clusterY + 1, "n"));
+                var x = tableX + column * 2;
+                desks.Add(Desk($"desk-{desks.Count + 1}", "open", x, tableY, "s", $"table-{table + 1}"));
+                desks.Add(Desk($"desk-{desks.Count + 1}", "open", x, tableY + 1, "n", $"table-{table + 1}"));
             }
         }
 
-        desks.Add(Desk("desk-lead", "lead", 17.5, 7.4, "s"));
+        desks.Add(Desk("desk-lead", "lead", 17.5, 7.4, "s", "lead"));
 
         var furniture = new List<OfficeFurniture>
         {
@@ -711,12 +955,12 @@ internal static class OfficeLayouts
     }
 
     // A desk two tiles wide and one deep, turned to where its person looks; the chair stands half a tile out, on the person's side.
-    private static OfficeDesk Desk(string id, string room, double x, double y, string facing) => facing switch
+    private static OfficeDesk Desk(string id, string room, double x, double y, string facing, string table) => facing switch
     {
-        "n" => new(id, room, x, y, 2, 1, facing, x + 1, y + 1.45),
-        "s" => new(id, room, x, y, 2, 1, facing, x + 1, y - 0.45),
-        "w" => new(id, room, x, y, 1, 2, facing, x + 1.45, y + 1),
-        "e" => new(id, room, x, y, 1, 2, facing, x - 0.45, y + 1),
+        "n" => new(id, room, x, y, 2, 1, facing, x + 1, y + 1.45, table),
+        "s" => new(id, room, x, y, 2, 1, facing, x + 1, y - 0.45, table),
+        "w" => new(id, room, x, y, 1, 2, facing, x + 1.45, y + 1, table),
+        "e" => new(id, room, x, y, 1, 2, facing, x - 0.45, y + 1, table),
         _ => throw new ArgumentOutOfRangeException(nameof(facing), facing, "A desk faces n, s, w or e."),
     };
 }

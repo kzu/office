@@ -1,10 +1,13 @@
 // The hiring form: a name, the model chip (a provider configured in CodeAlta, one of its models and a reasoning effort) and the
-// projects of CodeAlta the employee works on, none or several. Hiring creates a chat of CodeAlta (a global session titled with the
-// name) on that model, and the employee takes a free desk of the office. The plugin tells the chat its projects.
+// projects of CodeAlta the employee works on, none or several, and instructions of the boss for it (optional). Hiring creates a chat
+// of CodeAlta (a global session titled with the name) on that model, and the employee takes a free desk of the office. The plugin
+// tells the chat its projects and its instructions with each prompt.
 import { useState } from "react";
-import { Button, Callout, Checkbox, Classes, Dialog, DialogBody, DialogFooter, FormGroup, InputGroup, Spinner } from "@blueprintjs/core";
+import { Button, Callout, Checkbox, Classes, Dialog, DialogBody, DialogFooter, FormGroup, InputGroup, Spinner, TextArea } from "@blueprintjs/core";
 import { html, useAlta, useRpc, useTheme } from "codealta";
 import ModelChip, { startingEffort } from "./model-chip.js";
+
+const MAX_INSTRUCTIONS = 4000;   // as plugin.cs takes them
 
 // The projects of CodeAlta, each with a box to tick: none, one or several. A filter by name or folder when there are many.
 function ProjectPicker({ projects, selected, onChange }) {
@@ -36,6 +39,7 @@ export default function HireDialog({ onClose, onHired }) {
     const [name, setName] = useState("");
     const [choice, setChoice] = useState(null);   // { providerId, modelId, effort }; null until the user picks one
     const [projectIds, setProjectIds] = useState([]);
+    const [instructions, setInstructions] = useState("");
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState(null);
 
@@ -55,7 +59,7 @@ export default function HireDialog({ onClose, onHired }) {
         setError(null);
         try {
             const employee = await alta.rpc.invoke("office.hire",
-                { name: name.trim(), provider: value.providerId, model: value.modelId, effort: value.effort, projectIds }, { signal: alta.closed });
+                { name: name.trim(), provider: value.providerId, model: value.modelId, effort: value.effort, projectIds, instructions: instructions.trim() || null }, { signal: alta.closed });
             alta.host.notify(`${employee.name} trabaja ahora en la oficina.`, { tone: "success" });
             onHired?.(employee);
             onClose();
@@ -83,6 +87,12 @@ export default function HireDialog({ onClose, onHired }) {
                         ? "Ninguno: trabaja solo en su chat."
                         : `${projectIds.length} ${projectIds.length === 1 ? "proyecto" : "proyectos"}: los trabaja con sesiones de cada uno.`}>
                         <${ProjectPicker} projects=${hiring.data?.projects ?? []} selected=${projectIds} onChange=${setProjectIds} />
+                    <//>
+                    <${FormGroup} label="Instrucciones" labelInfo="(opcional)" labelFor="office-hire-instructions"
+                        helperText="Su rol, su estilo, las reglas que siga siempre: se le dan con cada mensaje.">
+                        <${TextArea} id="office-hire-instructions" fill rows=${4} maxLength=${MAX_INSTRUCTIONS} value=${instructions}
+                            placeholder="Ej.: Eres la responsable de QA: antes de dar algo por terminado, pide que se prueben los cambios."
+                            onChange=${e => setInstructions(e.target.value)} style=${{ resize: "vertical", minHeight: 72 }} />
                     <//>
                     ${error && html`<${Callout} intent="danger">${error}<//>`}`;
 

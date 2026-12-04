@@ -21,11 +21,11 @@
 // at night, and the glows of what gives light (lamps, monitors in use, the coffee machine, the ceilings), drawn once in a small image
 // of their own, made again only when one of them changes, and added to the frame.
 import { boxPolygons, isBehind, project, screenRect } from "./iso.js";
-import { HEIGHT, drawCharacter } from "./people.js";
+import { HEIGHT, drawBadge, drawCharacter } from "./people.js";
 import { clockHands, coffeeCup, screenCode } from "./art.js";
 import { AXIS_ANGLE } from "./places.js";
 
-const FIGURE_SCALE = 1.2;   // the people of trabajo, at the size of this office
+const BASE_SCALE = 1.2;     // the people of trabajo, at the size of this office
 const SEATED_HIP = 0.3;     // see sim.js
 const PAD = 40;             // the margin of the baked image around the scene, in screen pixels at a zoom of 1
 const BAKE_BUDGET = 16e6;   // device pixels of the baked image at most (64 MB): past it, only the view and a margin are baked
@@ -189,30 +189,32 @@ function figureBox(person, state) {
     return { x0: person.x - 0.15, x1: person.x + 0.15, y0: person.y - 0.15, y1: person.y + 0.15, z0, z1: z0 + 1.5 };
 }
 
-/** The actor of a person of sim.js (`{ person, state }`, from `sim.figures`). */
+/** The actor of a person of sim.js (`{ person, state }`, from `sim.figures`); `person.scale` draws it smaller (the sub-agents). */
 export function personActor({ person, state }) {
     const [x, y] = project(person.x, person.y, person.lift);
     const lying = state.pose === "lie" && !state.moving;
+    const scale = BASE_SCALE * (person.scale ?? 1);
     const rect = lying
-        ? { minX: x - 34 * FIGURE_SCALE, maxX: x + 34 * FIGURE_SCALE, minY: y - 30 * FIGURE_SCALE, maxY: y + 14 * FIGURE_SCALE }
-        : { minX: x - 14 * FIGURE_SCALE, maxX: x + 14 * FIGURE_SCALE, minY: y - (HEIGHT + 6) * FIGURE_SCALE, maxY: y + 6 * FIGURE_SCALE };
+        ? { minX: x - 34 * scale, maxX: x + 34 * scale, minY: y - 30 * scale, maxY: y + 14 * scale }
+        : { minX: x - 14 * scale, maxX: x + 14 * scale, minY: y - (HEIGHT + 6) * scale, maxY: y + 6 * scale };
     return {
         person,
         box: figureBox(person, state),
         rect,
         // Arms up, a hop of a cheer and a dance reach past the rectangle that sorts and hits; lying, the figure is long.
         bounds: lying
-            ? { minX: x - 48 * FIGURE_SCALE, maxX: x + 48 * FIGURE_SCALE, minY: y - 40 * FIGURE_SCALE, maxY: y + 26 * FIGURE_SCALE }
-            : { minX: x - 28 * FIGURE_SCALE, maxX: x + 28 * FIGURE_SCALE, minY: y - (HEIGHT + 26) * FIGURE_SCALE, maxY: y + 10 * FIGURE_SCALE },
+            ? { minX: x - 48 * scale, maxX: x + 48 * scale, minY: y - 40 * scale, maxY: y + 26 * scale }
+            : { minX: x - 28 * scale, maxX: x + 28 * scale, minY: y - (HEIGHT + 26) * scale, maxY: y + 10 * scale },
         depth: person.x + person.y,
         draw: c => {
             c.translate(x, y);
-            c.scale(FIGURE_SCALE, FIGURE_SCALE);
+            c.scale(scale, scale);
             drawCharacter(c, 0, 0, person.look, lying ? { ...state, lie: AXIS_ANGLE[person.lieAxis ?? "x"] } : state);
         },
         overlay: person.boss || !person.name ? null : (c, toScreen, font) => {
             const [sx, sy] = toScreen(x, rect.minY);
-            nameTag(c, person, sx, sy - 6, font);
+            if (person.sub) subTag(c, person, sx, sy - 4, font);
+            else nameTag(c, person, sx, sy - 6, font);
         },
     };
 }
@@ -544,18 +546,31 @@ function nameTag(c, person, x, y, font) {
     c.roundRect(left, top, width, height, height / 2);
     c.fill();
     c.stroke();
-    const badge = person.look.badge;
-    c.fillStyle = badge?.color ?? "#8d99ae";
-    c.beginPath();
-    c.arc(left + 10, top + height / 2, 6, 0, Math.PI * 2);
-    c.fill();
-    c.fillStyle = "#ffffff";
-    c.font = `700 8px ${font}`;
-    c.textAlign = "center";
-    c.textBaseline = "middle";
-    c.fillText(badge?.letter ?? "?", left + 10, top + height / 2 + 0.5);
+    drawBadge(c, person.look.badge ?? { letter: "?", color: "#8d99ae" }, left + 10, top + height / 2, 6);
     c.fillStyle = "#2b2d42";
+    c.textBaseline = "middle";
     c.font = `700 11px ${font}`;
     c.textAlign = "left";
     c.fillText(person.name, left + 20, top + height / 2 + 0.5);
+}
+
+// The tag of a sub-agent, smaller than an employee's: the mark of the maker of its model and the title of its session, in a pill
+// edged with the maker's color.
+function subTag(c, person, x, y, font) {
+    c.font = `600 9.5px ${font}`;
+    const width = c.measureText(person.name).width + 22, height = 14;
+    const left = x - width / 2, top = y - height, badge = person.look.badge;
+    c.fillStyle = "rgba(255,255,255,0.92)";
+    c.strokeStyle = badge.color;
+    c.lineWidth = 1.2;
+    c.beginPath();
+    c.roundRect(left, top, width, height, height / 2);
+    c.fill();
+    c.stroke();
+    drawBadge(c, badge, left + 8, top + height / 2, 4.6);
+    c.fillStyle = "#3d405b";
+    c.font = `600 9.5px ${font}`;
+    c.textAlign = "left";
+    c.textBaseline = "middle";
+    c.fillText(person.name, left + 15, top + height / 2 + 0.5);
 }

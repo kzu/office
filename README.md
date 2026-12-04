@@ -45,6 +45,12 @@ trust: a plugin runs inside CodeAlta with your rights.
   chat works, whether its panel is open or not, it goes back to its desk and types, with dots above its name; when the chat ends a
   turn, it cheers and a red **!** stays beside its name until you open its chat in the office. The arrow of the panel opens the
   chat in CodeAlta.
+- **Tarjeta del Empleado:** the pencil on the avatar of the panel opens the employee's card: its provider, model and reasoning
+  effort (the model chip), its job description, and the icon (a Lucide icon, or its initial) and the color of its avatar. The card
+  offers 24 icons of the work of an office, a factory or a company, and finds any of the Lucide icons by the words of its name; its
+  **…** opens every icon, with their names, in a list that grows as it scrolls, and the search. A new provider moves the chat at
+  once (`alta session set_provider`, refused while it works); the model and the effort go with the messages sent from the office,
+  which the chat keeps; the job description, the icon and the color apply at once.
 - The people of the office are those of the trabajo project: chibi characters with a walk cycle and poses. Between two stays at
   their desks, the free employees live the office's life after trabajo: they make a coffee (the machine brews and steams) and drink
   it there, at the desk or on a sofa, drink at the water cooler, take an apple from the fridge, read a book from the shelf, water a
@@ -70,7 +76,7 @@ trust: a plugin runs inside CodeAlta with your rights.
 
 | File | What it does |
 |---|---|
-| `plugin.cs` | The plugin: the model of the office (`OfficeLayout`: rooms, openings, furniture, desks grouped in tables), the staff (`OfficeEmployee`, with its job description and whether it reads the handbook, kept between runs), the employee handbook (`OfficeHandbook`, kept between runs), which employees work and which have an answer not read (from the events of their chats), their sub-agents (`OfficeSubAgent`: the sessions under their chats, found from the events, one read of their status each and one list when the plugin starts), the canvas and its calls (`office.get`, `office.watch`, `office.hiring`, `office.hire`, `office.job`, `office.handbook.read`, `office.handbook.save`, `office.chat.read`, `office.chat.send`, `office.chat.seen`), the title bar button, the `Office: open` command and `alta office`. |
+| `plugin.cs` | The plugin: the model of the office (`OfficeLayout`: rooms, openings, furniture, desks grouped in tables), the staff (`OfficeEmployee`, with its job description, whether it reads the handbook, and the icon and color of its avatar, kept between runs), the employee handbook (`OfficeHandbook`, kept between runs), which employees work and which have an answer not read (from the events of their chats), their sub-agents (`OfficeSubAgent`: the sessions under their chats, found from the events, one read of their status each and one list when the plugin starts), the canvas and its calls (`office.get`, `office.watch`, `office.hiring`, `office.hire`, `office.update`, `office.job`, `office.handbook.read`, `office.handbook.save`, `office.chat.read`, `office.chat.send`, `office.chat.seen`), the title bar button, the `Office: open` command and `alta office`. |
 | `ui/office.js` | The canvas: a React component that runs the frames and handles the view (pan, zoom, walls, labels, the room under the pointer), the keys of the boss (E included) and the clicks on the employees and the things. |
 | `ui/render.js` | The drawing on a `<canvas>`: the ground and the boxes baked into an image once the zoom settles (and again when the sky changes, every two minutes at most); at each frame, that image, then what moves (the actors: the people, the cat, the vacuum, the hands of the clocks, the code on the screens at work, a coffee brewing, an open fridge, the ink on a whiteboard, a plant that shakes) redrawn back to front with the boxes around them in a clipped rectangle, then the particles, the light of the hour (a warm tint, the night's veil and an image of the glows), then the labels, the name tags and the overlays. |
 | `ui/people.js` | The characters, after those of trabajo: their looks (the employees' from their chat and provider, the sub-agents' cap and T-shirt from the maker of their model, the boss's suit and tie), their drawing, the badges of the makers and what they hold (a cup, a book, an apple, a watering can). |
@@ -84,9 +90,10 @@ trust: a plugin runs inside CodeAlta with your rights.
 | `ui/bubbles.js` | The speech bubbles, the notes of the things, the typing dots, the **!** of an answer not read, the **+N** of the sub-agents not shown, and the prompt of E. |
 | `ui/phrases.js` | What people say, in Spanish, after trabajo. |
 | `ui/walk.js` | Where people can walk (a grid blocked by walls and furniture, with the street in front of the door) and the way between two points. |
-| `ui/chat.js` | The panel to talk to an employee: its chat read every few seconds (`office.chat.read`) the messages sent as yours (`office.chat.send`), and the editor of the employee's job description (`office.job`). |
+| `ui/chat.js` | The panel to talk to an employee: its chat read every few seconds (`office.chat.read`) the messages sent as yours (`office.chat.send`), the editor of the employee's job description (`office.job`), and the avatar that opens its card. |
 | `ui/hire.js` | The hiring form: name, the model chip (`ui/model-chip.js`), the projects, read from CodeAlta, the job description, and the tick of the employee handbook with the button that opens it. |
 | `ui/handbook.js` | The window of the employee handbook: the text for all the employees, read and saved (`office.handbook.read`, `office.handbook.save`). |
+| `ui/card.js` | The card of an employee (`office.update`): the model chip, its job description, the icon and the color of its avatar; and the avatar itself. |
 | `ui/iso.js` | The geometry: the isometric projection, the scene built from the layout (floors, walls with their windows and doors, furniture as boxes, and paintings on the planes of the scene where boxes are not enough), what lights or moves in it (`fixtures`), and the back-to-front sort. |
 | `ui/art.js` | The paintings of iso.js, after the art of trabajo: planks, tiles, plants, lamps, the wall clock, the screens and what they show, books, posters, the kitchen's sink and microwave. |
 | `ui/sky.js` | The time of day, after trabajo: the sky by the hour, what a window shows, and the light it throws on the floor. |

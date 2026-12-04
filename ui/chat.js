@@ -2,9 +2,11 @@
 // messages are sent as the boss's own (the user's), queued when the employee is still working on the previous one; the summaries the
 // employee's sub-agents sent it show folded. The chat is read again every few seconds, more often while the employee works. The badge
 // of the header opens the description of its job, which the boss rewrites there: the next prompt of the chat runs with the new one.
+// The pencil on its avatar opens its card (card.js): its model, its job description, and the icon and color of its avatar.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Card, Checkbox, Classes, Spinner, TextArea } from "@blueprintjs/core";
-import { Markdown, html, useAlta, useRpc, useTheme } from "codealta";
+import { Icon, Markdown, html, useAlta, useRpc, useTheme } from "codealta";
+import EmployeeCard, { Avatar } from "./card.js";
 
 const POLL_WORKING = 1500, POLL_IDLE = 5000;
 const MAX_JOB = 4000;   // as plugin.cs takes it
@@ -59,6 +61,7 @@ export default function ChatPanel({ employee, look, onClose, onWorking, onTalk }
     const [pending, setPending] = useState(null);   // the text being sent, shown until the chat has it
     const [error, setError] = useState(null);
     const [editingJob, setEditingJob] = useState(false);
+    const [editing, setEditing] = useState(false);
     const list = useRef(null);
 
     const messages = chat.data?.messages ?? [];
@@ -125,9 +128,14 @@ export default function ChatPanel({ employee, look, onClose, onWorking, onTalk }
         <${Card} elevation=${3} className=${theme.dark ? Classes.DARK : ""}
             style=${{ position: "absolute", top: 12, right: 12, bottom: 12, width: 400, maxWidth: "calc(100% - 24px)", display: "flex", flexDirection: "column", padding: 0, overflow: "hidden" }}>
             <div style=${{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", borderBottom: "1px solid rgba(128,128,128,0.25)" }}>
-                <span style=${{ width: 30, height: 30, borderRadius: 15, background: look?.shirt ?? "#8d99ae", color: "#fff", display: "inline-flex", alignItems: "center", justifyContent: "center", fontWeight: 700 }}>
-                    ${employee.name.charAt(0).toUpperCase()}
-                </span>
+                <button type="button" title="Tarjeta del Empleado" onClick=${() => setEditing(true)}
+                    style=${{ position: "relative", padding: 0, border: "none", background: "none", cursor: "pointer", display: "inline-flex", color: "inherit" }}>
+                    <${Avatar} employee=${employee} look=${look} />
+                    <span style=${{ position: "absolute", right: -4, bottom: -4, width: 16, height: 16, borderRadius: 8, display: "inline-flex", alignItems: "center", justifyContent: "center",
+                        background: theme.dark ? "#383e47" : "#ffffff", color: theme.dark ? "#f6f7f9" : "#1c2127", boxShadow: "0 0 0 1px rgba(128,128,128,0.45)" }}>
+                        <${Icon} name="pencil" size=${10} />
+                    </span>
+                </button>
                 <div style=${{ flex: 1, minWidth: 0 }}>
                     <div style=${{ fontWeight: 700 }}>${employee.name}</div>
                     <div className="alta-muted" style=${{ fontSize: 12, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
@@ -160,5 +168,6 @@ export default function ChatPanel({ employee, look, onClose, onWorking, onTalk }
                     <${Button} intent="primary" icon="send-message" title="Enviar (Enter)" disabled=${!draft.trim() || !!pending} onClick=${send} />
                 </div>
             </div>
+            ${editing && html`<${EmployeeCard} employee=${employee} look=${look} onClose=${() => setEditing(false)} />`}
         <//>`;
 }

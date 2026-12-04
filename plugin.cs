@@ -55,6 +55,7 @@ public sealed class OfficePlugin : PluginBase
                 canvas.Rpc.Handle<JobRequest, OfficeEmployee>("office.job", (request, cancellationToken) => SetJobAsync(request.SessionId ?? "", request.Text, request.ReadsHandbook, cancellationToken));
                 canvas.Rpc.Handle<GetHandbook, OfficeHandbook>("office.handbook.read", (_, _) => ValueTask.FromResult(new OfficeHandbook(_handbook)));
                 canvas.Rpc.Handle<OfficeHandbook, OfficeHandbook>("office.handbook.save", (request, cancellationToken) => SaveHandbookAsync(request.Text, cancellationToken));
+                canvas.Rpc.Handle<UpdateRequest, OfficeEmployee>("office.update", (request, cancellationToken) => UpdateAsync(request, cancellationToken));
                 canvas.Rpc.Handle<ChatRequest, ChatView>("office.chat.read", (request, cancellationToken) => ReadChatAsync(request.SessionId, cancellationToken));
                 canvas.Rpc.Handle<ChatSendRequest, ChatView>("office.chat.send", (request, cancellationToken) => SendChatAsync(request, cancellationToken));
                 canvas.Rpc.Handle<ChatRequest, bool>("office.chat.seen", (request, _) => ValueTask.FromResult(request.SessionId is { } id && _state.Seen(id)));
@@ -472,6 +473,40 @@ public sealed class OfficePlugin : PluginBase
         return new OfficeHandbook(handbook);
     }
 
+    // The card of an employee: its model, its job description, the icon and the color of its avatar. A new provider moves the chat at
+    // once (`session set_provider`, refused while it works); the model and the effort go with the next prompt the office sends
+    // (`SendChatAsync`), as the composer of CodeAlta does; the job description, the icon and the color apply at once.
+    private async ValueTask<OfficeEmployee> UpdateAsync(UpdateRequest request, CancellationToken cancellationToken)
+    {
+        var employee = Employee(request.SessionId);
+        if (string.IsNullOrWhiteSpace(request.Provider) || string.IsNullOrWhiteSpace(request.Model)) throw new PluginRpcException("invalid_model", "Choose a provider and a model.");
+        var job = JobOf(request.Instructions);
+        var icon = string.IsNullOrWhiteSpace(request.Icon) ? null : request.Icon.Trim();
+        if (icon is not null && (icon.Length > 64 || !icon.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-')))
+            throw new PluginRpcException("invalid_icon", "The icon is the name of a Lucide icon, such as `rocket`.");
+        var color = string.IsNullOrWhiteSpace(request.Color) ? null : request.Color.Trim().ToLowerInvariant();
+        if (color is not null && (color.Length != 7 || color[0] != '#' || !color[1..].All(char.IsAsciiHexDigit)))
+            throw new PluginRpcException("invalid_color", "The color is written #rrggbb.");
+
+        if (request.Provider != employee.Provider)
+        {
+            var (exitCode, records) = await AltaAsync(["session", "set_provider", employee.SessionId, "--provider", request.Provider], cancellationToken, onBehalfOfUser: true);
+            if (exitCode != 0)
+            {
+                var message = records.Select(record => Text(record, "message")).FirstOrDefault(text => text is not null) ?? "The chat of the employee did not change provider.";
+                throw new PluginRpcException("update_failed", message);
+            }
+        }
+
+        var updated = _state.Update(employee with
+        {
+            Provider = request.Provider, Model = request.Model, Effort = string.IsNullOrWhiteSpace(request.Effort) ? null : request.Effort,
+            Instructions = job, Icon = icon, Color = color,
+        });
+        await Services.State.WriteJsonAsync(PluginStateScope.User, StaffKey, _state.Read().Staff, cancellationToken);
+        return updated;
+    }
+
     // Firing: the employee leaves the office and its chat is archived; its history stays, and `alta session restore` brings it back.
     private async ValueTask<OfficeEmployee> FireAsync(string who, CancellationToken cancellationToken)
     {
@@ -522,13 +557,16 @@ public sealed class OfficePlugin : PluginBase
         return new ChatView(messages, status.Any(IsRunning));
     }
 
-    // A prompt from the boss, recorded as the user's own; queued when the employee is still working on the previous one.
+    // A prompt from the boss, recorded as the user's own; queued when the employee is still working on the previous one. It runs on
+    // the model and the effort of the employee's card, which the chat keeps from then on.
     private async ValueTask<ChatView> SendChatAsync(ChatSendRequest request, CancellationToken cancellationToken)
     {
         var employee = Employee(request.SessionId);
         var text = request.Text?.Trim() ?? "";
         if (text.Length == 0) throw new PluginRpcException("empty_message", "Write something to send.");
-        var (exitCode, records) = await AltaAsync(["session", "send", employee.SessionId, "--stdin", "--queue-if-busy"], cancellationToken, onBehalfOfUser: true, stdin: text);
+        List<string> args = ["session", "send", employee.SessionId, "--stdin", "--queue-if-busy", "--model", employee.Model];
+        if (employee.Effort is not null) args.AddRange(["--reasoning", employee.Effort]);
+        var (exitCode, records) = await AltaAsync(args, cancellationToken, onBehalfOfUser: true, stdin: text);
         if (exitCode != 0)
         {
             var message = records.Select(record => Text(record, "message")).FirstOrDefault(line => line is not null) ?? "The message was not sent.";
@@ -605,6 +643,12 @@ public sealed class OfficePlugin : PluginBase
     /// </summary>
     public sealed record HireRequest(string? Name, string? Provider, string? Model, string? Effort, IReadOnlyList<string>? ProjectIds, string? Instructions = null,
         bool? ReadsHandbook = null);
+
+    /// <summary>
+    /// The card of an employee, saved: its model, its job description (<paramref name="Instructions"/>, empty for none), the Lucide icon of its
+    /// avatar (empty: its initial) and its color (<c>#rrggbb</c>, empty: the color of its shirt).
+    /// </summary>
+    public sealed record UpdateRequest(string? SessionId, string? Provider, string? Model, string? Effort, string? Instructions, string? Icon, string? Color = null);
 
     /// <summary>
     /// What the canvas draws: the layout, who sits where, and the revision that changes with them; which employees work
@@ -820,6 +864,22 @@ public sealed class OfficePlugin : PluginBase
             }
         }
 
+        // The card of an employee changed: same desk, same chat.
+        public OfficeEmployee Update(OfficeEmployee updated)
+        {
+            lock (_gate)
+            {
+                var known = _staff.Find(employee => employee.SessionId == updated.SessionId)
+                    ?? throw new PluginRpcException("unknown_employee", "This employee no longer works in the office.");
+                updated = updated with { DeskId = known.DeskId };
+                _staff = _staff.Select(employee => employee == known ? updated : employee).ToList();
+                _revision++;
+                Publish();
+            }
+
+            return updated;
+        }
+
         // The employee takes the first free desk, whatever desk it was given.
         public OfficeEmployee Hire(OfficeEmployee hired)
         {
@@ -945,10 +1005,11 @@ public sealed record OfficeDesk(string Id, string Room, double X, double Y, doub
 /// the projects of CodeAlta it works on (null for an employee saved before projects were assigned: none), and the description of its
 /// job the boss wrote, when hiring it or since (<paramref name="Instructions"/>; null: none, also for an employee saved before there were any),
 /// and whether it reads the employee handbook (true also for an employee saved before there was one).
-/// <paramref name="Effort"/> is null when the model keeps its default reasoning effort.
+/// <paramref name="Effort"/> is null when the model keeps its default reasoning effort; <paramref name="Icon"/> is the Lucide icon of
+/// its avatar, null for its initial, and <paramref name="Color"/> the color of its avatar (<c>#rrggbb</c>), null for its shirt's.
 /// </summary>
 public sealed record OfficeEmployee(string Name, string SessionId, string DeskId, string Provider, string Model, string? Effort, DateTimeOffset HiredAt,
-    IReadOnlyList<OfficeProject>? Projects = null, string? Instructions = null, bool ReadsHandbook = true);
+    IReadOnlyList<OfficeProject>? Projects = null, string? Instructions = null, bool ReadsHandbook = true, string? Icon = null, string? Color = null);
 
 /// <summary>
 /// A sub-agent of an employee: a session its chat created, or one of theirs (<paramref name="EmployeeId"/> is the session of that

@@ -6,6 +6,8 @@
 // goes behind desks, walls and chairs as if the whole scene were drawn again, for the price of a few dozen shapes. Then, at the
 // same size on the screen at every zoom, the names of the rooms and what the actors show above them (name tags).
 //
+// The slide of a presentation on the wall screen is such an actor too: painted once per slide into a small image, copied each frame.
+//
 // An actor is { box, rect, bounds?, depth, draw(c), overlay?(c, toScreen, font), replaces? }: `box` is the box it takes in the scene
 // (to sort it among the boxes), `rect` its rectangle on the screen at a zoom of 1 (to sort it and to hit it), `bounds` what its
 // drawing may cover if larger than `rect` (the clip), `depth` its order among actors behind the same box (x + y), `draw` draws it in
@@ -22,7 +24,7 @@
 // of their own, made again only when one of them changes, and added to the frame.
 import { boxPolygons, isBehind, project, screenRect } from "./iso.js";
 import { HEIGHT, drawBadge, drawCharacter } from "./people.js";
-import { clockHands, coffeeCup, screenCode } from "./art.js";
+import { clockHands, coffeeCup, screenCode, slideScreen } from "./art.js";
 import { AXIS_ANGLE } from "./places.js";
 
 const BASE_SCALE = 1.2;     // the people of trabajo, at the size of this office
@@ -221,11 +223,12 @@ export function personActor({ person, state }) {
 
 // What moves on the furniture (scene.fixtures of iso.js), as actors painted on their plane just before what they are on: the hands
 // of the clocks, the code on the screen of each desk at work, the cup and the blinking light of a coffee machine that brews, the
-// inside and the door of an open fridge, what was written on a whiteboard, and a plant that shakes its leaves. `light` is that of
-// drawFrame; `marks` is what the people left (sim.js): { ink: Map of board key → { strokes: [{ color, points }] }, wiggles: Map of
-// plant key → until when it shakes }.
-export function fixtureActors(prepared, light, now, marks) {
-    const { clocks, screens, coffee, boards, fridges } = prepared.fixtures, t = now / 1000, date = new Date();
+// inside and the door of an open fridge, what was written on a whiteboard, a plant that shakes its leaves, and the slide of a
+// presentation on the wall screen. `light` is that of drawFrame; `marks` is what the people left (sim.js): { ink: Map of board key →
+// { strokes: [{ color, points }] }, wiggles: Map of plant key → until when it shakes, slide: what the wall screen shows (present.js
+// `wall`) or null }.
+export function fixtureActors(prepared, light, now, marks, font = "system-ui, sans-serif") {
+    const { clocks, screens, coffee, boards, fridges, tvs } = prepared.fixtures, t = now / 1000, date = new Date();
     const actor = (fixture, draw) => ({
         box: fixture.box, rect: screenRect(fixture.box), depth: fixture.box.x0 + fixture.box.y0,
         draw: c => { c.transform(...fixture.plane); draw(c); },
@@ -251,6 +254,13 @@ export function fixtureActors(prepared, light, now, marks) {
         const strokes = marks?.ink.get(board.key)?.strokes;
         if (strokes?.length) actors.push(actor(board, c => ink(c, strokes)));
     }
+    const wall = marks?.slide;
+    if (wall) {
+        for (const tv of tvs) {
+            const image = slideImage(wall, tv.w, tv.h, font);
+            actors.push(actor(tv, c => c.drawImage(image, 0, 0, tv.w, tv.h)));
+        }
+    }
     for (const [key, until] of marks?.wiggles ?? []) {
         const entry = prepared.byKey.get(key), left = (until - now) / 700;
         if (!entry || left <= 0) continue;
@@ -265,6 +275,25 @@ export function fixtureActors(prepared, light, now, marks) {
         });
     }
     return actors;
+}
+
+// The slide of the wall screen, painted once for each slide in an image of its own that each frame only copies onto the screen's
+// plane: SLIDE_PIXELS pixels to the centimeter keep it sharp at the zoom of a presentation.
+const SLIDE_PIXELS = 5;
+const slideCache = { key: null, canvas: null };
+
+function slideImage(wall, w, h, font) {
+    const key = `${wall.key}|${w}|${h}`;
+    if (slideCache.key === key) return slideCache.canvas;
+    const canvas = slideCache.canvas ?? document.createElement("canvas");
+    canvas.width = Math.ceil(w * SLIDE_PIXELS);
+    canvas.height = Math.ceil(h * SLIDE_PIXELS);
+    const c = canvas.getContext("2d");
+    c.setTransform(SLIDE_PIXELS, 0, 0, SLIDE_PIXELS, 0, 0);
+    c.clearRect(0, 0, w, h);
+    slideScreen(c, w, h, wall, font);
+    Object.assign(slideCache, { key, canvas });
+    return canvas;
 }
 
 // What people wrote on a whiteboard: strokes of a marker, in centimeters of the board.

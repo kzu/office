@@ -66,6 +66,15 @@ export const FIRED_CRY = ["Snif… 😢", "Buaaa 😭", "No lo vi venir… 😭"
 export const FIRED_BYE = ["¡Chau a todos! 👋", "Los voy a extrañar 👋😢", "¡Fue un placer, equipo! 👋", "Cuiden al gato 🐱👋", "¡Nos vemos en LinkedIn! 👋"];
 export const FIRED_REPLY = ["¡Mucha suerte! 🍀", "¡Te vamos a extrañar! 💔", "¡Chau! 😢", "¡Éxitos! 👋"];
 
+// A presentation (present.js): the call of the employee that invites the boss, on its way and when it starts, what the boss says
+// while he watches and at the end, and the thanks of the employee.
+export const PRESENT_CALL = ["¡Jefe, venga a la sala de reuniones! 📊", "¡Jefe! Le preparé una presentación 📊", "¿Tiene un minuto, jefe? Le muestro lo que hice 📊"];
+export const PRESENT_GO = ["¡Jefe, a la sala de reuniones! 📊", "¡Vamos, le muestro lo que hice! 📊", "¡Tengo algo para mostrarle! 📊"];
+export const PRESENT_START = ["¡Empecemos! 🎤", "Bueno, les cuento… 🎤", "¡Atención, por favor! 🎤"];
+export const PRESENT_BOSS_WATCH = ["Interesante 🤔", "Ajá…", "👍", "Muy bien", "Sigue, sigue"];
+export const PRESENT_BOSS_END = ["¡Excelente presentación! 👏", "¡Bravo! 👏👏", "¡Muy claro, gracias! 👏", "¡Gran trabajo! 👏"];
+export const PRESENT_THANKS = ["¡Gracias, jefe! 🙏", "¡Gracias por su tiempo! 😊", "¡Un placer! 🙌"];
+
 export function windowLine(hour) {
     if (hour >= 20.5 || hour < 6) return pick(["Ya es de noche… 🌙", "Qué lindas estrellas ✨", "La ciudad brilla de noche", "¿Ya es tan tarde?"]);
     if (hour >= 18) return pick(["¡Qué atardecer! 🌇", "El cielo está naranja", "Se acaba el día…"]);

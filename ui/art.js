@@ -606,6 +606,101 @@ export function meetingScreen(c, w, h, font) {
     glare(c, w, h, 0.06);
 }
 
+// The screen of the meeting room during a presentation (present.js), w × h centimeters: the title while the people come in, then
+// the slide (`wall.slide`: its heading, its figure, its bullets, its quote or its code, as much as fits) and its number. Text this
+// small on a wall reads poorly: the panel of the office (slides.js) shows the same slide flat.
+export function slideScreen(c, w, h, wall, font) {
+    dropShadow(c, 0, 0, w, h);
+    c.fillStyle = "#1f2133";
+    roundRect(c, 0, 0, w, h, 3);
+    c.fill();
+    c.fillStyle = "#26304d";
+    c.fillRect(4, 4, w - 8, h - 8);
+    c.textBaseline = "alphabetic";
+    c.textAlign = "left";
+    const plain = text => String(text ?? "").replace(/\*\*|`/g, "");
+    const slide = wall.slide, left = 10, width = w - 20;
+    if (!slide) {
+        c.fillStyle = "#f4d35e";
+        c.textAlign = "center";
+        c.font = `800 11px ${font}`;
+        const lines = wrapText(c, plain(wall.title), width).slice(0, 3);
+        lines.forEach((l, i) => c.fillText(l, w / 2, h / 2 - (lines.length - 1) * 7 + i * 14));
+        c.fillStyle = "#06d6a0";
+        c.fillRect(w / 2 - 18, h / 2 + lines.length * 7 + 2, 36, 2);
+    } else {
+        c.fillStyle = "#f4d35e";
+        c.font = `800 9px ${font}`;
+        c.fillText(clipText(c, plain(slide.heading), width), left, 16);
+        c.fillStyle = "#06d6a0";
+        c.fillRect(left, 20, 24, 1.6);
+        let y = 30;
+        if (slide.big) {
+            c.fillStyle = "#ffffff";
+            c.font = `900 18px ${font}`;
+            c.fillText(clipText(c, plain(slide.big), width * 0.5), left, y + 13);
+            c.fillStyle = "#c9d4ea";
+            c.font = `600 5.5px ${font}`;
+            const caption = wrapText(c, plain(slide.caption), width * 0.45).slice(0, 3);
+            caption.forEach((l, i) => c.fillText(l, left + width * 0.52, y + 4 + i * 6.5));
+            y += 21;
+        }
+        c.font = `500 5.6px ${font}`;
+        for (const bullet of slide.bullets ?? []) {
+            if (y > h - 14) break;
+            c.fillStyle = "#06d6a0";
+            c.fillRect(left, y - 3, 2.2, 2.2);
+            c.fillStyle = "#e9eef8";
+            c.fillText(clipText(c, plain(bullet), width - 6), left + 5, y);
+            y += 7.5;
+        }
+        if (slide.quote && y <= h - 14) {
+            c.fillStyle = "#f4d35e";
+            c.fillRect(left, y - 5, 1.4, 7);
+            c.fillStyle = "#c9d4ea";
+            c.font = `italic 500 5.6px ${font}`;
+            c.fillText(clipText(c, plain(slide.quote), width - 6), left + 5, y);
+            y += 8;
+        }
+        if (slide.code && y <= h - 18) {
+            const lines = slide.code.split("\n").slice(0, Math.max(1, Math.floor((h - 12 - y) / 6)));
+            c.fillStyle = "#151827";
+            c.fillRect(left, y - 5, width, lines.length * 6 + 3);
+            c.fillStyle = "#8ef0c6";
+            c.font = `500 4.6px ui-monospace, Consolas, monospace`;
+            lines.forEach((l, i) => c.fillText(clipText(c, l, width - 4), left + 2, y + i * 6));
+        }
+        c.fillStyle = "rgba(233,238,248,0.6)";
+        c.font = `700 5px ${font}`;
+        c.textAlign = "right";
+        c.fillText(`${wall.index + 1} / ${wall.count}`, w - 9, h - 8);
+    }
+    glare(c, w, h, 0.05);
+}
+
+// A text cut to `max` wide, with an ellipsis.
+function clipText(c, text, max) {
+    if (c.measureText(text).width <= max) return text;
+    let cut = text;
+    while (cut.length > 1 && c.measureText(`${cut}…`).width > max) cut = cut.slice(0, -1);
+    return `${cut.trimEnd()}…`;
+}
+
+// The words of a text in lines `max` wide.
+function wrapText(c, text, max) {
+    const lines = [];
+    let line = "";
+    for (const word of text.split(/\s+/).filter(Boolean)) {
+        const next = line ? `${line} ${word}` : word;
+        if (line && c.measureText(next).width > max) {
+            lines.push(line);
+            line = word;
+        } else line = next;
+    }
+    if (line) lines.push(line);
+    return lines;
+}
+
 // A poster of w × h centimeters: a mountain and a cheer.
 export function poster(c, w, h, font) {
     dropShadow(c, 0, 0, w, h);

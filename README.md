@@ -46,6 +46,19 @@ trust: a plugin runs inside CodeAlta with your rights.
   chat works, whether its panel is open or not, it goes back to its desk and types, with dots above its name; when the chat ends a
   turn, it cheers and a red **!** stays beside its name until you open its chat in the office. The arrow of the panel opens the
   chat in CodeAlta.
+- **Presentations:** when the boss asks an employee for something that suits a presentation (a report, an analysis, a comparison, a
+  plan), it ends the task by writing its slides with `alta office present --stdin` (Markdown: `# title`, then a `## heading` and
+  short bullets for each slide, with a `**figure** caption`, a `> quote` or a short block of code where they help; or JSON), as its
+  prompt text tells it. When its turn ends, it walks to the wall screen of the meeting room and the boss walks by himself to a chair
+  facing it; the camera flies there (the walls cut away) and the slide shows on the wall screen and, flat and readable, beside the
+  office (at the bottom when the frame is narrow, never under the chat panel). The employee points at the screen and says the
+  heading of each slide; the slides go on by themselves, slowly (**⏸** pauses), or with **→**, **Space**, **←** and the buttons.
+  **Terminar** or **Escape** ends it: the boss claps, the employee thanks him, both walk back, and the camera and the walls return
+  to what you had. If you were walking the boss, or the office was not in view, the employee calls you from its desk instead, with
+  **Ver presentación** and **Más tarde**; walking into the meeting room starts it too. While it runs, the keys do not walk the boss
+  and nobody else comes into the meeting room; its chat working again, or the employee fired, ends it. The plugin keeps the last
+  presentation of each employee: the presentation button of its chat panel shows it again (green while you have not seen it). One
+  seen is not offered again; one not seen before the employee's next turn is no longer offered but stays in the panel.
 - **Tarjeta del Empleado:** the pencil on the avatar of the panel opens the employee's card: its provider, model and reasoning
   effort (the model chip), its job description, and the icon (a Lucide icon, or its initial) and the color of its avatar. The card
   offers 24 icons of the work of an office, a factory or a company, and finds any of the Lucide icons by the words of its name; its
@@ -73,6 +86,8 @@ trust: a plugin runs inside CodeAlta with your rights.
 - **Walls up**, **Cutaway** and **Walls down** choose how much of the inner walls is drawn; the back walls stay up and the front walls cut.
 - Agents read it with `alta canvas show office` (rooms, desks, staff, who has a job description and who reads the handbook, and the sub-agents at work) and
   `alta office layout` (the whole model, the staff and the sub-agents seen at work, as JSON).
+- `alta office present --stdin` is for the chat of an employee, which presents its work (any other session is refused);
+  `--check` checks slides from any session without presenting them.
 - `alta office fire <name or session id>` fires an employee: the desk is free again and the chat is archived, with its history
   (`alta session restore <session id>` brings the chat back).
 
@@ -80,11 +95,13 @@ trust: a plugin runs inside CodeAlta with your rights.
 
 | File | What it does |
 |---|---|
-| `plugin.cs` | The plugin: the model of the office (`OfficeLayout`: rooms, openings, furniture, desks grouped in tables), the staff (`OfficeEmployee`, with its job description, whether it reads the handbook, and the icon and color of its avatar, kept between runs), the employee handbook (`OfficeHandbook`, kept between runs), which employees work and which have an answer not read (from the events of their chats), their sub-agents (`OfficeSubAgent`: the sessions under their chats, found from the events, one read of their status each and one list when the plugin starts), the canvas and its calls (`office.get`, `office.watch`, `office.hiring`, `office.hire`, `office.update`, `office.fire`, `office.job`, `office.handbook.read`, `office.handbook.save`, `office.chat.read`, `office.chat.send`, `office.chat.seen`), the title bar button, the `Office: open` command and `alta office`. |
-| `ui/office.js` | The canvas: a React component that runs the frames and handles the view (pan, zoom, walls, labels, the room under the pointer), the keys of the boss (E included) and the clicks on the employees and the things. |
-| `ui/render.js` | The drawing on a `<canvas>`: the ground and the boxes baked into an image once the zoom settles (and again when the sky changes, every two minutes at most); at each frame, that image, then what moves (the actors: the people, the cat, the vacuum, the hands of the clocks, the code on the screens at work, a coffee brewing, an open fridge, the ink on a whiteboard, a plant that shakes) redrawn back to front with the boxes around them in a clipped rectangle, then the particles, the light of the hour (a warm tint, the night's veil and an image of the glows), then the labels, the name tags and the overlays. |
-| `ui/people.js` | The characters, after those of trabajo: their looks (the employees' from their chat and provider, the sub-agents' cap and T-shirt from the maker of their model, the boss's suit and tie), their drawing, the badges of the makers, what they hold (a cup, a book, an apple, a watering can, the box of one who is fired) and their sad and crying faces. |
-| `ui/sim.js` | The life of the office: the boss walked with the keys, the employees who arrive, work, cheer and leave, and the sub-agents who come and go; which desks are in use, and the lights it turns on or off (`sim.lights`: the lamps, the coffee machine brewing, the fridge open). |
+| `plugin.cs` | The plugin: the model of the office (`OfficeLayout`: rooms, openings, furniture, desks grouped in tables), the staff (`OfficeEmployee`, with its job description, whether it reads the handbook, and the icon and color of its avatar, kept between runs), the employee handbook (`OfficeHandbook`, kept between runs), which employees work and which have an answer not read (from the events of their chats), their sub-agents (`OfficeSubAgent`: the sessions under their chats, found from the events, one read of their status each and one list when the plugin starts), the last presentation of each employee (`OfficePresentation`, kept between runs, pending until seen; its slides read and checked by `OfficeSlides`), the canvas and its calls (`office.get`, `office.watch`, `office.hiring`, `office.hire`, `office.update`, `office.fire`, `office.job`, `office.handbook.read`, `office.handbook.save`, `office.chat.read`, `office.chat.send`, `office.chat.seen`, `office.presentation.shown`), the title bar button, the `Office: open` command and `alta office` (`present` among its commands). |
+| `ui/office.js` | The canvas: a React component that runs the frames and handles the view (pan, zoom, walls, labels, the room under the pointer), the keys of the boss (E included) and the clicks on the employees and the things; during a presentation, the flight of the camera to the meeting room and back, the walls it needs, and its keys. |
+| `ui/render.js` | The drawing on a `<canvas>`: the ground and the boxes baked into an image once the zoom settles (and again when the sky changes, every two minutes at most); at each frame, that image, then what moves (the actors: the people, the cat, the vacuum, the hands of the clocks, the code on the screens at work, a coffee brewing, an open fridge, the ink on a whiteboard, a plant that shakes, the slide of a presentation on the wall screen, painted once per slide) redrawn back to front with the boxes around them in a clipped rectangle, then the particles, the light of the hour (a warm tint, the night's veil and an image of the glows), then the labels, the name tags and the overlays. |
+| `ui/people.js` | The characters, after those of trabajo: their looks (the employees' from their chat and provider, the sub-agents' cap and T-shirt from the maker of their model, the boss's suit and tie), their drawing and poses (pointing at a screen, clapping), the badges of the makers, what they hold (a cup, a book, an apple, a watering can, the box of one who is fired) and their sad and crying faces. |
+| `ui/sim.js` | The life of the office: the boss walked with the keys, the employees who arrive, work, cheer and leave, the sub-agents who come and go, and the presentations (`present.js`), which hold the boss while they run; which desks are in use, and the lights it turns on or off (`sim.lights`: the lamps, the coffee machine brewing, the fridge open). |
+| `ui/present.js` | The presentations in the life of the office: the one pending offered when its employee's turn ends (started at once, or an invitation), the walk of the employee to the wall screen and of the boss to his chair, the slides, the applause and the walk back, and what ends it. |
+| `ui/slides.js` | The readable slide beside the office during a presentation, with its controls, and the invitation of an employee that waits for the boss. |
 | `ui/farewell.js` | The farewell of an employee who is fired: its things packed in a box at its desk, a cry, a slow walk to the door with its head down, a wave to the office, and out. |
 | `ui/subagents.js` | The sub-agents as people: who shows (four at most for one employee), the free desk of its employee's table or the place beside the employee's desk where each one goes, and their coming and going. |
 | `ui/places.js` | The places people use, found from the furniture: where to stand at each machine, window or plant, the seats of the sofas, the cat's bed, the vacuum's dock. |
@@ -95,12 +112,12 @@ trust: a plugin runs inside CodeAlta with your rights.
 | `ui/bubbles.js` | The speech bubbles, the notes of the things, the typing dots, the **!** of an answer not read, the **+N** of the sub-agents not shown, and the prompt of E. |
 | `ui/phrases.js` | What people say, in Spanish, after trabajo. |
 | `ui/walk.js` | Where people can walk (a grid blocked by walls and furniture, with the street in front of the door) and the way between two points. |
-| `ui/chat.js` | The panel to talk to an employee: its chat read every few seconds (`office.chat.read`) the messages sent as yours (`office.chat.send`), the editor of the employee's job description (`office.job`), the avatar that opens its card, and the button that fires the employee. |
+| `ui/chat.js` | The panel to talk to an employee: its chat read every few seconds (`office.chat.read`) the messages sent as yours (`office.chat.send`), the editor of the employee's job description (`office.job`), the avatar that opens its card, the button that shows the employee's last presentation, and the button that fires the employee. |
 | `ui/hire.js` | The hiring form: name, the icon and the color of the avatar (the pickers of `ui/card.js`), the model chip (`ui/model-chip.js`), the projects, read from CodeAlta, the job description, and the tick of the employee handbook with the button that opens it. |
 | `ui/handbook.js` | The window of the employee handbook: the text for all the employees, read and saved (`office.handbook.read`, `office.handbook.save`). |
 | `ui/card.js` | The card of an employee (`office.update`): the model chip, its job description, the icon and the color of its avatar; the avatar itself; and the confirmation that fires an employee (`office.fire`). |
 | `ui/iso.js` | The geometry: the isometric projection, the scene built from the layout (floors, walls with their windows and doors, furniture as boxes, and paintings on the planes of the scene where boxes are not enough), what lights or moves in it (`fixtures`), and the back-to-front sort. |
-| `ui/art.js` | The paintings of iso.js, after the art of trabajo: planks, tiles, plants, lamps, the wall clock, the screens and what they show, books, posters, the kitchen's sink and microwave. |
+| `ui/art.js` | The paintings of iso.js, after the art of trabajo: planks, tiles, plants, lamps, the wall clock, the screens and what they show (the slide of a presentation on the wall screen), books, posters, the kitchen's sink and microwave. |
 | `ui/sky.js` | The time of day, after trabajo: the sky by the hour, what a window shows, and the light it throws on the floor. |
 
 The plugin owns the state and the script only draws it. The desks have stable ids (`desk-1`…`desk-16`, `desk-lead`) and the point

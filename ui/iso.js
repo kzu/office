@@ -168,9 +168,9 @@ function roundShadow(key, cx, cy, r) {
 //
 // `fixtures` are what render.js lights or animates: `lights` [{ kind, at: [x, y, z], radius (pixels of the scene), color ("r,g,b"),
 // alpha, deskId? }] glow at night; `clocks`, `screens`, `coffee` and `boards` [{ key, box, plane, … }] are where the hands of a
-// clock, the code of a screen at work, the cup of a brewing machine and the ink written on a whiteboard are drawn at each frame, and
-// `fridges` [{ key, inside, door }] where an open fridge shows its inside and its door. `outline` is the polygon of the scene on the
-// screen.
+// clock, the code of a screen at work, the cup of a brewing machine and the ink written on a whiteboard are drawn at each frame,
+// `fridges` [{ key, inside, door }] where an open fridge shows its inside and its door, and `tvs` [{ key, box, plane, w, h }] the wall
+// screens where a presentation shows its slide. `outline` is the polygon of the scene on the screen.
 export function buildScene(layout, wallMode = "cutaway", staff = []) {
     const seated = new Map(staff.map(employee => [employee.deskId, employee]));
     const roomAt = roomIndex(layout);
@@ -178,7 +178,7 @@ export function buildScene(layout, wallMode = "cutaway", staff = []) {
     const floors = buildFloors(layout, roomAt);
     const flats = buildWallShade(layout);
     const items = [], windows = [];
-    const fixtures = { lights: roomLights(layout), clocks: [], screens: [], coffee: [], boards: [], fridges: [] };
+    const fixtures = { lights: roomLights(layout), clocks: [], screens: [], coffee: [], boards: [], fridges: [], tvs: [] };
     buildWalls(layout, roomAt, openings, wallMode, items, flats, windows);
     for (const desk of layout.desks) buildDesk(desk, items, flats, seated.has(desk.id), fixtures);
     const backWalls = wallMode !== "down";
@@ -582,7 +582,10 @@ function buildFurniture(f, items, flats, fixtures, backWalls) {
             const paint = { "wall-clock": c => clockFace(c, fw / 2), poster: c => poster(c, fw, fh, FONT), frame: c => framed(c, fw, fh, hash(id), FONT), tv: c => meetingScreen(c, fw, fh, FONT) }[kind];
             items.push(box(id, x, y, za, w, d, span * ratio, null, [{ corners: front.corners, draw: paint, plane: front.plane }]));
             if (kind === "wall-clock") fixtures.clocks.push({ key: id, box: front.before, plane: front.plane, r: fw / 2 });
-            if (kind === "tv") fixtures.lights.push({ kind: "screen", at: centerOf(front.before), radius: 60, color: "110,160,255", alpha: 0.2 });
+            if (kind === "tv") {
+                fixtures.lights.push({ kind: "screen", at: centerOf(front.before), radius: 60, color: "110,160,255", alpha: 0.2 });
+                fixtures.tvs.push({ key: id, box: front.before, plane: front.plane, w: fw, h: fh });   // where a presentation shows
+            }
             return;
         }
         case "bookshelf": {

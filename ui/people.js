@@ -164,7 +164,7 @@ export const HEIGHT = 50;
  * Draws a character with its feet at (x, y). `st` is { dir, pose, moving, walk (the phase of the walk cycle), t (seconds),
  * talking, blink, happy, item (what it holds: "cup", "book", "apple", "can", "box" or null), lie (for the pose "lie": the angle on
  * the screen of the axis it lies along, its head toward the back), sad (its head bowed and a sad face), crying (eyes shut, tears and
- * a sob), fill (how many things the box holds, 0 to 3) }. The box is carried in both arms, or under one arm while it waves or packs
+ * a sob), fill (how many things the box holds, 0 to 3), clapping (both hands up, in any pose) }. The box is carried in both arms, or under one arm while it waves or packs
  * (the pose "pack": the other hand goes from the desk to the box).
  */
 export function drawCharacter(c, x, y, look, st) {
@@ -259,6 +259,11 @@ function body(c, look, st) {
             hr = [14, headY - 6 + Math.sin(t * 12) * 3];
             armsUp = true;
             break;
+        case "point":
+            // At a screen higher than the head, ahead and to the right of the drawing (present.js turns the presenter to it).
+            hr = [16, headY - 5 + Math.sin(t * 2.4) * 1.5];
+            armsUp = true;
+            break;
         case "use":
             if (!front) {
                 hr = [7 + Math.sin(t * 5) * 4, headY - 4 + Math.cos(t * 7) * 3];
@@ -307,6 +312,13 @@ function body(c, look, st) {
             armsUp = !front;
             break;
         }
+    }
+    // Applause, in any pose, seated too: both hands up, meeting and parting.
+    if (st.clapping && !boxed) {
+        const open = Math.abs(Math.sin(t * 13)) * 5;
+        hl = [-2 - open, headY - 6];
+        hr = [2 + open, headY - 6];
+        armsUp = true;
     }
     if (st.talking && !armsUp && !armsForward && !boxed && pose !== "walk") {
         hr = seated ? [tw + 4, torsoTop + 1 + Math.sin(t * 6) * 3] : [tw + 5, torsoTop + 3 + Math.sin(t * 6) * 4];

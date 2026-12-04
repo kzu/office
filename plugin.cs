@@ -22,6 +22,7 @@ public sealed class OfficePlugin : PluginBase
     private const string CanvasId = "office";
     private const string StaffKey = "staff";
     private const string HandbookKey = "handbook";
+    private const string PresentationsKey = "presentations";
     private const int MaxHandbook = 8000;   // the handbook goes with every prompt of the employees who read it: two pages at most
 
     private readonly OfficeState _state = new(OfficeLayouts.Default());
@@ -34,6 +35,7 @@ public sealed class OfficePlugin : PluginBase
     {
         _state.Load(await Services.State.ReadJsonAsync<List<OfficeEmployee>>(PluginStateScope.User, StaffKey, cancellationToken) ?? []);
         _handbook = (await Services.State.ReadJsonAsync<OfficeHandbook>(PluginStateScope.User, HandbookKey, cancellationToken))?.Text;
+        _state.LoadPresentations(await Services.State.ReadJsonAsync<List<OfficePresentation>>(PluginStateScope.User, PresentationsKey, cancellationToken) ?? []);
     }
 
     public override IEnumerable<PluginCanvasContribution> GetCanvases()
@@ -60,6 +62,12 @@ public sealed class OfficePlugin : PluginBase
                 canvas.Rpc.Handle<ChatRequest, ChatView>("office.chat.read", (request, cancellationToken) => ReadChatAsync(request.SessionId, cancellationToken));
                 canvas.Rpc.Handle<ChatSendRequest, ChatView>("office.chat.send", (request, cancellationToken) => SendChatAsync(request, cancellationToken));
                 canvas.Rpc.Handle<ChatRequest, bool>("office.chat.seen", (request, _) => ValueTask.FromResult(request.SessionId is { } id && _state.Seen(id)));
+                canvas.Rpc.Handle<ShownRequest, bool>("office.presentation.shown", async (request, cancellationToken) =>
+                {
+                    if (!_state.MarkShown(request.SessionId ?? "", request.Id ?? "")) return false;
+                    await SavePresentationsAsync(cancellationToken);
+                    return true;
+                });
 
                 var view = PluginCanvasView.Html("<p class=\"alta-muted\">Opening the office…</p>") with { Script = PluginScript.File("ui/office.js"), Title = "Office" };
                 return ValueTask.FromResult(view);
@@ -106,7 +114,7 @@ public sealed class OfficePlugin : PluginBase
                 _state.SetBusy(shutdown.SessionId, false, turnEnded: false);
                 break;
             case AgentActivityEvent or AgentContentDeltaEvent or AgentContentCompletedEvent:
-                _state.SetBusy(context.Event.SessionId, true, turnEnded: false);
+                if (_state.SetBusy(context.Event.SessionId, true, turnEnded: false)) Tasks.Run("office-presentations", SavePresentationsAsync);
                 break;
         }
 
@@ -214,7 +222,7 @@ public sealed class OfficePlugin : PluginBase
     // new ones (CodeAlta attaches the chat again when its instructions change).
     private string Briefing(OfficeEmployee employee)
     {
-        var briefing = Job(employee);
+        var briefing = $"{Job(employee)}\n\n{Presenting}";
         if (employee.ReadsHandbook && _handbook is { } handbook)
         {
             briefing = $"""
@@ -244,6 +252,35 @@ public sealed class OfficePlugin : PluginBase
                 {employee.Instructions.Trim()}
                 """;
     }
+
+    // The employee judges what deserves a presentation and writes its slides; the office shows them when its turn ends (ui/present.js).
+    private const string Presenting = """
+        ## Presenting your work
+
+        When your boss asked for something whose result suits a presentation (a report, an analysis, a comparison, a plan, a piece
+        of work with several parts to show), end the task by preparing a presentation of what you did, then answer in this chat as
+        usual. Not for a quick answer, a question or a small fix. When your sub-agents do the work, present in the turn where you give
+        your boss the final result, not in the one where you only started them. In the office, when your turn ends, you take your boss
+        to the meeting room and show it on the wall screen.
+
+        Prepare it with `alta office present --stdin`, the slides in Markdown on stdin:
+
+        ```markdown
+        # The title of the presentation
+        ## The heading of a slide
+        - A short point
+        - Another short point
+        ## A slide with a figure
+        **+38%** faster builds
+        - What made the difference
+        > A short quote, when one says it best
+        ```
+
+        A title, then 3 to 8 slides: each a heading and 2 to 5 short bullets (one line each). A slide may also have one big figure (a
+        line that is only `**the figure**`, then its caption), a short quote (`> …`) or a short code block (6 lines at most). Write it
+        in the language your boss writes to you in. `alta office present --check --stdin` checks the slides without presenting them.
+        A new presentation replaces one your boss has not seen yet.
+        """;
 
     private static string Job(OfficeEmployee employee)
     {
@@ -361,12 +398,70 @@ public sealed class OfficePlugin : PluginBase
             }
         });
 
+        var present = new AltaCommand("present", "Prepares a presentation of your work, for the chat of an employee: the slides on stdin, in Markdown or JSON. When the turn ends, the employee shows it to the boss in the meeting room. --check checks the slides without presenting, from any session.")
+        {
+            new CommandUsage("Usage: {NAME} --stdin [--check]"),
+            new HelpOption(),
+        };
+        bool slidesOnStdin = false, check = false;
+        present.Add("stdin", "Read the slides from stdin.", value => slidesOnStdin = value is not null);
+        present.Add("check", "Check the slides and print them, without presenting.", value => check = value is not null);
+        present.Add(async (_, _) =>
+        {
+            try
+            {
+                if (!slidesOnStdin) throw new PluginRpcException("usage", "Give the slides on stdin, with --stdin.");
+                var (title, slides) = OfficeSlides.Parse(await context.Stdin.ReadToEndAsync(context.CancellationToken));
+                if (check)
+                {
+                    context.Stdout.WriteLine(JsonSerializer.Serialize(new { type = "alta.office.presentation.check", title, slides }, OfficeJson.Options));
+                    return 0;
+                }
+
+                // The caller is the chat that runs the command: only an employee presents, and only its own work.
+                var employee = context.SourceSessionId is { } caller ? _state.EmployeeOf(caller) : null;
+                if (employee is null)
+                    throw new PluginRpcException("not_an_employee", "Only the chat of an employee of the office presents its work, and this session is not one. `--check` checks slides from any session.");
+                var presentation = _state.Present(employee.SessionId, title, slides);
+                await SavePresentationsAsync(context.CancellationToken);
+                context.Stdout.WriteLine(JsonSerializer.Serialize(new
+                {
+                    type = "alta.office.presentation", employee = employee.Name, id = presentation.Id, title, slides = slides.Count, pending = true,
+                    message = "Ready: when this turn ends, you show it to your boss in the meeting room. Answer in the chat as usual.",
+                }, OfficeJson.Options));
+                return 0;
+            }
+            catch (PluginRpcException failure)
+            {
+                context.Stdout.WriteLine(JsonSerializer.Serialize(new { type = "alta.error", code = failure.Code, message = failure.Message }, OfficeJson.Options));
+                return 1;
+            }
+        });
+
         var root = new AltaCommand("office", "Office commands.") { new CommandUsage(), new HelpOption() };
         root.Add(open);
         root.Add(layout);
         root.Add(fire);
         root.Add(job);
+        root.Add(present);
         return root;
+    }
+
+    // The last presentation of each employee is kept between runs: whether it was shown, and to show it again.
+    private readonly SemaphoreSlim _savingPresentations = new(1, 1);
+
+    private async ValueTask SavePresentationsAsync(CancellationToken cancellationToken)
+    {
+        // One write at a time, each of the state as it is then: the last write is the latest state.
+        await _savingPresentations.WaitAsync(cancellationToken);
+        try
+        {
+            await Services.State.WriteJsonAsync(PluginStateScope.User, PresentationsKey, _state.Presentations(), cancellationToken);
+        }
+        finally
+        {
+            _savingPresentations.Release();
+        }
     }
 
     // ---- Hiring ------------------------------------------------------------------------------------------------------------
@@ -538,6 +633,7 @@ public sealed class OfficePlugin : PluginBase
 
         _state.Fire(employee);
         await Services.State.WriteJsonAsync(PluginStateScope.User, StaffKey, _state.Read().Staff, cancellationToken);
+        await SavePresentationsAsync(cancellationToken);
         return employee;
     }
 
@@ -626,6 +722,9 @@ public sealed class OfficePlugin : PluginBase
 
     public sealed record ChatSendRequest(string? SessionId, string? Text);
 
+    /// <summary>The boss saw the presentation <paramref name="Id"/> of an employee: it is no longer offered.</summary>
+    public sealed record ShownRequest(string? SessionId, string? Id);
+
     /// <summary>A new job description for an employee (empty removes it), and whether it reads the handbook (null: as before).</summary>
     public sealed record JobRequest(string? SessionId, string? Text, bool? ReadsHandbook = null);
 
@@ -671,10 +770,11 @@ public sealed class OfficePlugin : PluginBase
     /// <summary>
     /// What the canvas draws: the layout, who sits where, and the revision that changes with them; which employees work
     /// (<paramref name="Busy"/>) and which have an answer not read yet (<paramref name="Unread"/>), by session id, and the sub-agents
-    /// of the staff seen at work since the plugin started (<paramref name="SubAgents"/>), which change without a new revision.
+    /// of the staff seen at work since the plugin started (<paramref name="SubAgents"/>), which change without a new revision, and the
+    /// last presentation of each employee (<paramref name="Presentations"/>), pending until the boss saw it.
     /// </summary>
     public sealed record OfficeSnapshot(int Revision, OfficeLayout Layout, IReadOnlyList<OfficeEmployee> Staff, IReadOnlyList<string> Busy, IReadOnlyList<string> Unread,
-        IReadOnlyList<OfficeSubAgent> SubAgents);
+        IReadOnlyList<OfficeSubAgent> SubAgents, IReadOnlyList<OfficePresentation> Presentations);
 
     /// <summary>What the metadata of an event tells of its session: its parent, and the model it runs on.</summary>
     private sealed record SessionFacts(string? ParentSessionId, string? Provider, string? Model);
@@ -693,6 +793,7 @@ public sealed class OfficePlugin : PluginBase
         private readonly Dictionary<string, OfficeSubAgent> _subAgents = [];
         private readonly List<string> _seen = [];
         private readonly HashSet<string> _strangers = [];
+        private readonly Dictionary<string, OfficePresentation> _presentations = [];   // by the session of the employee: its last one
         private int _revision = 1;
 
         public void Load(List<OfficeEmployee> staff)
@@ -715,24 +816,67 @@ public sealed class OfficePlugin : PluginBase
         }
 
         // An employee or a sub-agent starts or stops working; an employee that stops at the end of a turn has an answer to read.
-        public void SetBusy(string? sessionId, bool busy, bool turnEnded)
+        // True when a presentation stopped pending: an employee that starts a new turn before the boss saw its presentation does not
+        // offer it after that turn (the boss moved on), but keeps it to be seen again.
+        public bool SetBusy(string? sessionId, bool busy, bool turnEnded)
         {
-            if (sessionId is null) return;
+            if (sessionId is null) return false;
             lock (_gate)
             {
                 if (_subAgents.TryGetValue(sessionId, out var sub))
                 {
-                    if (sub.Running == busy) return;
+                    if (sub.Running == busy) return false;
                     _subAgents[sessionId] = sub with { Running = busy };
                     if (busy && !_seen.Contains(sessionId)) _seen.Add(sessionId);
                     Publish();
-                    return;
+                    return false;
                 }
 
-                if (!_staff.Exists(employee => employee.SessionId == sessionId)) return;
-                if (!(busy ? _busy.Add(sessionId) : _busy.Remove(sessionId))) return;
+                if (!_staff.Exists(employee => employee.SessionId == sessionId)) return false;
+                if (!(busy ? _busy.Add(sessionId) : _busy.Remove(sessionId))) return false;
                 if (!busy && turnEnded) _unread.Add(sessionId);
+                var dropped = busy && _presentations.TryGetValue(sessionId, out var waiting) && waiting.Pending;
+                if (dropped) _presentations[sessionId] = _presentations[sessionId] with { Pending = false };
                 Publish();
+                return dropped;
+            }
+        }
+
+        public void LoadPresentations(List<OfficePresentation> saved)
+        {
+            lock (_gate)
+            {
+                foreach (var presentation in saved.Where(p => _staff.Exists(employee => employee.SessionId == p.SessionId)))
+                    _presentations[presentation.SessionId] = presentation;
+            }
+        }
+
+        public List<OfficePresentation> Presentations()
+        {
+            lock (_gate) return [.. _presentations.Values];
+        }
+
+        // An employee prepared a presentation: it replaces its last one, and waits for the end of its turn to be shown.
+        public OfficePresentation Present(string sessionId, string title, IReadOnlyList<OfficeSlide> slides)
+        {
+            lock (_gate)
+            {
+                var presentation = new OfficePresentation(Guid.NewGuid().ToString("N")[..12], sessionId, title, slides, DateTimeOffset.UtcNow, Pending: true);
+                _presentations[sessionId] = presentation;
+                Publish();
+                return presentation;
+            }
+        }
+
+        // The boss saw a presentation: it is no longer offered (a reload does not start it again).
+        public bool MarkShown(string sessionId, string id)
+        {
+            lock (_gate)
+            {
+                if (!_presentations.TryGetValue(sessionId, out var presentation) || presentation.Id != id || !presentation.Pending) return false;
+                _presentations[sessionId] = presentation with { Pending = false };
+                Publish();
+                return true;
             }
         }
 
@@ -852,6 +996,7 @@ public sealed class OfficePlugin : PluginBase
                 _staff = _staff.Where(other => other.SessionId != employee.SessionId).ToList();
                 _busy.Remove(employee.SessionId);
                 _unread.Remove(employee.SessionId);
+                _presentations.Remove(employee.SessionId);
                 // Its sub-agents leave with it; their sessions are strangers to the office from now on.
                 foreach (var sub in _subAgents.Values.Where(sub => sub.EmployeeId == employee.SessionId).ToList())
                 {
@@ -921,7 +1066,8 @@ public sealed class OfficePlugin : PluginBase
             foreach (var watcher in _watchers) watcher.Writer.TryWrite(snapshot);
         }
 
-        private OfficeSnapshot Snapshot() => new(_revision, _layout, _staff.ToList(), _busy.ToList(), _unread.ToList(), _seen.Select(id => _subAgents[id]).ToList());
+        private OfficeSnapshot Snapshot() => new(_revision, _layout, _staff.ToList(), _busy.ToList(), _unread.ToList(), _seen.Select(id => _subAgents[id]).ToList(),
+            _presentations.Values.ToList());
 
         // The desks of the staff, in the order of the layout; the lead's desk is the user's.
         private string? FreeDeskLocked() => _layout.Desks.Select(desk => desk.Id).FirstOrDefault(id => id != "desk-lead" && IsFree(id));
@@ -946,7 +1092,8 @@ public sealed class OfficePlugin : PluginBase
                 foreach (var employee in snapshot.Staff)
                 {
                     var projects = employee.Projects is { Count: > 0 } list ? string.Join(", ", list.Select(project => project.Name)) : "no project";
-                    var instructions = (string.IsNullOrWhiteSpace(employee.Instructions) ? "" : ", with a job description") + (employee.ReadsHandbook ? ", reads the handbook" : "");
+                    var instructions = (string.IsNullOrWhiteSpace(employee.Instructions) ? "" : ", with a job description") + (employee.ReadsHandbook ? ", reads the handbook" : "")
+                        + (snapshot.Presentations.Any(p => p.SessionId == employee.SessionId && p.Pending) ? ", a presentation to show" : "");
                     text.Append($"- **{employee.Name}** at `{employee.DeskId}`: {employee.Provider}:{employee.Model}{(employee.Effort is null ? "" : "@" + employee.Effort)}, {projects}{instructions}, session `{employee.SessionId}`\n");
                 }
             }
@@ -1038,6 +1185,172 @@ public sealed record OfficeSubAgent(string SessionId, string EmployeeId, string 
 
 /// <summary>A project of CodeAlta: its id, its name and its folder.</summary>
 public sealed record OfficeProject(string Id, string Name, string Path);
+
+/// <summary>
+/// The last presentation an employee prepared (<c>alta office present</c>): its title and slides. <paramref name="Pending"/> while the
+/// boss has not seen it and it was made in the employee's last turn: the office offers it when that turn ends.
+/// </summary>
+public sealed record OfficePresentation(string Id, string SessionId, string Title, IReadOnlyList<OfficeSlide> Slides, DateTimeOffset CreatedAt, bool Pending);
+
+/// <summary>
+/// A slide: its heading, short bullets, and optionally one big figure with its caption, a quote and a short block of code.
+/// </summary>
+public sealed record OfficeSlide(string Heading, IReadOnlyList<string> Bullets, string? Big = null, string? Caption = null, string? Quote = null, string? Code = null);
+
+// The slides an employee writes, in Markdown (`# title`, `## heading`, `- bullet`, `**figure** caption`, `> quote`, a fenced block of
+// code) or in JSON ({ title, slides: [{ heading, bullets, big, caption, quote, code }] }), checked against limits that keep a slide
+// readable on the wall screen and in the panel of the office: a refusal says which slide and what to change.
+internal static class OfficeSlides
+{
+    private const int MaxText = 20000, MaxSlides = 12, MaxTitle = 120, MaxHeading = 100, MaxBullets = 6, MaxBullet = 200;
+    private const int MaxBig = 16, MaxCaption = 100, MaxQuote = 240, MaxCodeLines = 10, MaxCodeLine = 100;
+
+    private sealed record Input(string? Title, List<SlideInput>? Slides);
+
+    private sealed record SlideInput(string? Heading, List<string>? Bullets, string? Big, string? Caption, string? Quote, string? Code);
+
+    public static (string Title, IReadOnlyList<OfficeSlide> Slides) Parse(string text)
+    {
+        text = text.Trim();
+        if (text.Length == 0) throw Invalid("No slides on stdin: write a `# title`, then a `## heading` for each slide.");
+        if (text.Length > MaxText) throw Invalid($"The presentation has {MaxText} characters at most.");
+        var (title, slides) = text.StartsWith('{') ? FromJson(text) : FromMarkdown(text);
+        return Check(title, slides);
+    }
+
+    private static (string? Title, List<SlideInput> Slides) FromJson(string text)
+    {
+        Input? input;
+        try
+        {
+            input = JsonSerializer.Deserialize<Input>(text, OfficeJson.Options);
+        }
+        catch (JsonException failure)
+        {
+            throw Invalid($"The JSON of the slides does not read: {failure.Message}");
+        }
+
+        return (input?.Title, input?.Slides ?? []);
+    }
+
+    private static (string? Title, List<SlideInput> Slides) FromMarkdown(string text)
+    {
+        string? title = null;
+        var slides = new List<SlideInput>();
+        SlideInput? slide = null;
+        List<string>? code = null;
+        foreach (var raw in text.Split('\n'))
+        {
+            var line = raw.TrimEnd('\r');
+            var trimmed = line.Trim();
+            if (code is not null)
+            {
+                if (trimmed.StartsWith("```", StringComparison.Ordinal))
+                {
+                    slides[^1] = slide = slide! with { Code = string.Join('\n', code) };
+                    code = null;
+                }
+                else code.Add(line);
+                continue;
+            }
+
+            if (trimmed.Length == 0) continue;
+            if (trimmed.StartsWith("```", StringComparison.Ordinal))
+            {
+                if (slide is null) throw Invalid("A block of code comes before the first slide: start each slide with `## heading`.");
+                code = [];
+                continue;
+            }
+
+            if (trimmed.StartsWith('#'))
+            {
+                var heading = trimmed.TrimStart('#').Trim();
+                // The first `# ` is the title; every other heading starts a slide.
+                if (title is null && slide is null && trimmed.StartsWith("# ", StringComparison.Ordinal)) title = heading;
+                else slides.Add(slide = new SlideInput(heading, [], null, null, null, null));
+                continue;
+            }
+
+            if (slide is null) throw Invalid($"\"{Short(trimmed)}\" comes before the first slide: start each slide with `## heading`.");
+            if (trimmed.StartsWith('>'))
+            {
+                var quote = trimmed.TrimStart('>').Trim();
+                slides[^1] = slide = slide with { Quote = slide.Quote is null ? quote : $"{slide.Quote} {quote}" };
+            }
+            else if (slide.Big is null && FigureOf(trimmed) is { } figure)
+            {
+                slides[^1] = slide = slide with { Big = figure.Big, Caption = figure.Caption.Length == 0 ? null : figure.Caption };
+            }
+            else
+            {
+                slide.Bullets!.Add(BulletOf(trimmed));
+            }
+        }
+
+        if (code is not null) throw Invalid("A block of code is not closed with ```.");
+        return (title, slides);
+    }
+
+    // `**+38%** faster builds`: a line that starts with a short bold text is a figure and its caption.
+    private static (string Big, string Caption)? FigureOf(string line)
+    {
+        if (!line.StartsWith("**", StringComparison.Ordinal)) return null;
+        var end = line.IndexOf("**", 2, StringComparison.Ordinal);
+        if (end <= 2 || end - 2 > MaxBig) return null;
+        return (line[2..end].Trim(), line[(end + 2)..].Trim().TrimStart('-', '–', '—', ':').Trim());
+    }
+
+    private static string BulletOf(string line)
+    {
+        if (line.Length > 1 && line[0] is '-' or '*' or '+' && line[1] == ' ') return line[2..].Trim();
+        var dot = line.IndexOf(". ", StringComparison.Ordinal);
+        return dot is > 0 and <= 3 && line[..dot].All(char.IsAsciiDigit) ? line[(dot + 2)..].Trim() : line;
+    }
+
+    private static (string Title, IReadOnlyList<OfficeSlide> Slides) Check(string? title, List<SlideInput> input)
+    {
+        title = title?.Trim();
+        if (string.IsNullOrEmpty(title)) throw Invalid("Give the presentation a title: a first line `# title` (in JSON, `title`).");
+        if (title.Length > MaxTitle) throw Invalid($"The title has {MaxTitle} characters at most.");
+        if (input.Count == 0) throw Invalid("No slides: start each slide with `## heading` (3 to 8 slides read best).");
+        if (input.Count > MaxSlides) throw Invalid($"A presentation has {MaxSlides} slides at most (3 to 8 read best); this one has {input.Count}.");
+        var slides = new List<OfficeSlide>();
+        for (var i = 0; i < input.Count; i++)
+        {
+            var s = input[i];
+            var which = $"Slide {i + 1}";
+            var heading = s.Heading?.Trim();
+            if (string.IsNullOrEmpty(heading)) throw Invalid($"{which} has no heading.");
+            if (heading.Length > MaxHeading) throw Invalid($"{which}: the heading has {MaxHeading} characters at most.");
+            var bullets = (s.Bullets ?? []).Select(b => b?.Trim() ?? "").Where(b => b.Length > 0).ToList();
+            if (bullets.Count > MaxBullets) throw Invalid($"{which} has {bullets.Count} bullets: {MaxBullets} at most (2 to 5 read best); split it in two slides.");
+            if (bullets.FirstOrDefault(b => b.Length > MaxBullet) is { } longOne) throw Invalid($"{which}: \"{Short(longOne)}\" is too long, {MaxBullet} characters at most for a bullet.");
+            var big = Optional(s.Big);
+            if (big?.Length > MaxBig) throw Invalid($"{which}: the figure has {MaxBig} characters at most, such as `+38%` or `3×`.");
+            var caption = Optional(s.Caption);
+            if (caption?.Length > MaxCaption) throw Invalid($"{which}: the caption of the figure has {MaxCaption} characters at most.");
+            var quote = Optional(s.Quote);
+            if (quote?.Length > MaxQuote) throw Invalid($"{which}: the quote has {MaxQuote} characters at most.");
+            var code = string.IsNullOrWhiteSpace(s.Code) ? null : s.Code.Trim('\n', '\r');
+            if (code is not null)
+            {
+                var lines = code.Split('\n');
+                if (lines.Length > MaxCodeLines) throw Invalid($"{which}: the code has {MaxCodeLines} lines at most (6 read best).");
+                if (lines.Any(line => line.TrimEnd().Length > MaxCodeLine)) throw Invalid($"{which}: a line of code has {MaxCodeLine} characters at most.");
+            }
+
+            slides.Add(new OfficeSlide(heading, bullets, big, big is null ? null : caption, quote, code));
+        }
+
+        return (title, slides);
+    }
+
+    private static string? Optional(string? text) => string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+
+    private static string Short(string text) => text.Length <= 40 ? text : text[..40] + "…";
+
+    private static PluginRpcException Invalid(string message) => new("invalid_slides", message);
+}
 
 internal static class OfficeLayouts
 {

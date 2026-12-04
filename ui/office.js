@@ -7,11 +7,13 @@
 // **Contratar** (hire.js) adds an employee: a chat of CodeAlta at a free desk, who comes in by the door. A click on an employee or on
 // its desk opens a panel to talk to it in the office (chat.js); a click on a thing (the coffee machine, a plant, the cat…) makes it
 // react, and E uses what is near the boss (use.js). The plugin tells which employees work, which have an answer not read, and which
-// sub-agents they called are at work: those come in, sit at their employee's table and leave when done (subagents.js).
+// sub-agents they called are at work: those come in, sit at their employee's table and leave when done (subagents.js). It also
+// sends the presentations the employees prepared: one takes the boss to the meeting room (present.js), the camera flies there and
+// the slide shows flat beside it (slides.js).
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, ButtonGroup, Callout, Tag } from "@blueprintjs/core";
 import { html, useAlta, useRpc, useStream, useTheme, useVisible } from "codealta";
-import { TILE_H, TILE_W, WALL_MODES, buildScene, deskAtPoint, roomAtPoint, screenRect, unproject } from "./iso.js";
+import { TILE_H, TILE_W, WALL_MODES, buildScene, deskAtPoint, project, roomAtPoint, screenRect, unproject } from "./iso.js";
 import { buildWalk } from "./walk.js";
 import { createSim } from "./sim.js";
 import { drawFrame, fixtureActors, personActor, prepare } from "./render.js";
@@ -19,6 +21,7 @@ import { computeSky } from "./sky.js";
 import { drawOverlays } from "./bubbles.js";
 import HireDialog from "./hire.js";
 import ChatPanel from "./chat.js";
+import { Invitation, SlideDeck } from "./slides.js";
 
 const MIN_SCALE = 0.35, MAX_SCALE = 3;
 const WALL_LABELS = { up: "Walls up", cutaway: "Cutaway", down: "Walls down" };
@@ -55,8 +58,7 @@ export default function Office() {
     const layoutKey = useMemo(() => (layout ? JSON.stringify(layout) : null), [layout]);
     const scene = useMemo(() => (layout ? buildScene(layout, wallMode, staff) : null), [layoutKey, wallMode, snapshot?.revision]);
     const prepared = useMemo(() => (scene ? prepare(scene) : null), [scene]);
-    const sim = useMemo(() => (layout ? simFor(layout, layoutKey) : null), [layoutKey]);
-    const fitted = useMemo(() => (scene && size ? fit(scene.bounds, size) : null), [scene, size]);
+    const sim = useMemo(() => (layout ? simFor(layout, layoutKey) : null), [layoutKey]);    const fitted = useMemo(() => (scene && size ? fit(scene.bounds, size) : null), [scene, size]);
     const currentView = () => view.current ?? fitted;
 
     // The staff the plugin holds: who is new walks in, who is gone walks out. Then who works and who has an answer not read; the
@@ -64,6 +66,8 @@ export default function Office() {
     useEffect(() => { sim?.syncStaff(staff, performance.now()); }, [sim, snapshot?.revision]);
     useEffect(() => {
         if (!sim || !snapshot) return;
+        // The presentations first: a turn that ends with one pending starts it (present.js).
+        sim.present.sync(snapshot.presentations, performance.now());
         sim.setActivity(snapshot.busy, snapshot.unread, performance.now());
         sim.syncSubAgents(snapshot.subAgents, snapshot.staff, performance.now());
         if (talkingTo && snapshot.unread?.includes(talkingTo)) markSeen(talkingTo);
@@ -77,6 +81,20 @@ export default function Office() {
         markSeen(sessionId);
     };
 
+    // The presentation under way or offered (present.js), read again when it changes; one seen is told to the plugin, which stops
+    // offering it.
+    const [deck, setDeck] = useState(null);
+    useEffect(() => {
+        if (!sim) return undefined;
+        setDeck(sim.present.state());
+        return sim.present.listen(event => {
+            if (event.type === "shown") alta.rpc.invoke("office.presentation.shown", { sessionId: event.sessionId, id: event.id }, { signal: alta.closed }).catch(() => {});
+            setDeck(sim.present.state());
+        });
+    }, [sim]);
+    useEffect(() => { sim?.setVisible(visible, performance.now()); }, [sim, visible]);
+    const showing = !!deck?.show;
+
     // What the loop of frames reads: the latest of everything, without starting it again.
     const keys = useRef(new Set());
     const drawn = useRef([]);
@@ -85,6 +103,15 @@ export default function Office() {
     state.current = { prepared, fitted, size, sim, labels, theme };
     useAnimation(visible && !!sim, (dt, now) => {
         const { prepared, fitted, size, sim, labels, theme } = state.current;
+        const flight = camera.current;
+        if (flight && size) {
+            const u = Math.min(1, (now - flight.start) / FLIGHT);
+            view.current = between(flight.from, flight.to, u < 0.5 ? 4 * u ** 3 : 1 - (-2 * u + 2) ** 3 / 2, size);
+            if (u >= 1) {
+                camera.current = null;
+                flight.done?.();
+            }
+        }
         const element = canvas.current, current = view.current ?? fitted;
         if (!prepared || !current || !sim || !element || !size) return;
         // The pixels of the canvas follow its size on the screen and the pixel ratio (which changes on another screen).
@@ -100,7 +127,7 @@ export default function Office() {
         // The lamps go on at night unless the boss switched them (see sim.lights).
         sim.lights.auto = sky.current.sky.dark > 0.3;
         const light = { sky: sky.current.sky, lamps: sim.lights.lamps ?? sim.lights.auto, coffee: sim.lights.coffee, fridge: sim.lights.fridge, desks: sim.desks() };
-        const actors = [...sim.figures(now).map(personActor), ...sim.actors(now), ...fixtureActors(prepared, light, now, sim.marks)];
+        const actors = [...sim.figures(now).map(personActor), ...sim.actors(now), ...fixtureActors(prepared, light, now, sim.marks, theme.fontFamily)];
         drawn.current = drawFrame(element, prepared, current, actors, {
             labels, theme, light,
             fx: (c, font) => sim.fx.draw(c, font),
@@ -108,9 +135,52 @@ export default function Office() {
         }, now);
     });
 
-    useWheelZoom(frame, () => view.current ?? state.current.fitted, next => { view.current = next; });
+    useWheelZoom(frame, () => view.current ?? state.current.fitted, next => { camera.current = null; view.current = next; });
     const drag = useRef(null);
     const chatWith = talkingTo ? staff.find(e => e.sessionId === talkingTo) ?? null : null;   // gone once the employee is fired
+
+    // While a presentation runs, the camera flies to the meeting room, framed beside the slide (and beside the chat panel when it is
+    // open), with the walls cut away so that the wall screen shows; then back to the view and the walls the user had.
+    const camera = useRef(null);   // the flight of the view under way: { from, to, start, done }
+    const before = useRef(null);   // what the user had: { view, walls }
+    const flyTo = (to, done) => {
+        camera.current = { from: view.current ?? state.current.fitted, to, start: performance.now(), done };
+    };
+    const stage = size ? stageLayout(size, !!chatWith) : null;
+    useEffect(() => {
+        if (!sim || !stage) return;
+        if (showing && sim.present.focus) {
+            if (!before.current) {
+                before.current = { view: view.current, walls: wallMode };
+                setWallMode("cutaway");
+            }
+            flyTo(aim(sim.present.focus, stage.region));
+        } else if (before.current) {
+            const { view: saved, walls } = before.current;
+            before.current = null;
+            setWallMode(walls);
+            if (state.current.fitted) flyTo(saved ?? state.current.fitted, () => { view.current = saved; });
+        }
+    }, [showing, sim, size, !!chatWith]);
+
+    // The keys of the show, wherever the focus is but in a field: → or Space the next slide, ← the previous one, Escape the end.
+    useEffect(() => {
+        if (!showing || !visible || !sim) return undefined;
+        const onKey = (event) => {
+            if (event.ctrlKey || event.metaKey || event.altKey) return;
+            const target = event.target;
+            if (target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+            if (target instanceof HTMLElement && target.tagName === "BUTTON" && (event.key === " " || event.key === "Enter")) return;   // the button's own
+            const now = performance.now();
+            if (event.key === "ArrowRight" || event.key === "PageDown" || event.key === " ") sim.present.next(now);
+            else if (event.key === "ArrowLeft" || event.key === "PageUp") sim.present.prev(now);
+            else if (event.key === "Escape") sim.present.stop(now);
+            else return;
+            event.preventDefault();
+        };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    }, [showing, visible, sim]);
 
     if (!layout) {
         const error = first.error ?? live.error;
@@ -164,7 +234,10 @@ export default function Office() {
                 drag.current.moved = true;
                 setDragging(true);
             }
-            if (drag.current.moved) view.current = { ...start, tx: start.tx + event.clientX - x, ty: start.ty + event.clientY - y };
+            if (drag.current.moved) {
+                camera.current = null;   // the user takes the view back from a flight
+                view.current = { ...start, tx: start.tx + event.clientX - x, ty: start.ty + event.clientY - y };
+            }
             return;
         }
         if (!currentView()) return;
@@ -189,7 +262,7 @@ export default function Office() {
         else hit?.thing?.clickUse(performance.now());
     };
     const onKeyDown = (event) => {
-        if (event.ctrlKey || event.metaKey || event.altKey) return;
+        if (event.ctrlKey || event.metaKey || event.altKey || showing) return;   // a presentation has the keys (see above)
         if (event.code === "KeyE") {
             if (!event.repeat) sim?.useNearest(performance.now());
             event.preventDefault();
@@ -217,14 +290,15 @@ export default function Office() {
                             ? `${hover.thing} · click`
                             : hover?.room
                                 ? `${hover.room.name} · ${hover.tile.x}, ${hover.tile.y}`
+                                : showing ? "→ or Space: next slide · ←: previous · Esc: end the presentation"
                                 : focused ? "W A S D or the arrows: walk as the boss · E: use what is near" : "Click the office, then W A S D to walk as the boss"}
                 </span>
                 <${Button} size="small" variant="minimal" intent="primary" icon="new-person" onClick=${() => setHiring(true)}>Contratar<//>
                 <${ButtonGroup} variant="minimal">
-                    ${WALL_MODES.map(mode => html`<${Button} key=${mode} size="small" active=${wallMode === mode} onClick=${() => setWallMode(mode)}>${WALL_LABELS[mode]}<//>`)}
+                    ${WALL_MODES.map(mode => html`<${Button} key=${mode} size="small" active=${wallMode === mode} disabled=${showing} onClick=${() => setWallMode(mode)}>${WALL_LABELS[mode]}<//>`)}
                 <//>
                 <${Button} size="small" variant="minimal" icon="tag" title="Labels" active=${labels} onClick=${() => setLabels(!labels)} />
-                <${Button} size="small" variant="minimal" icon="zoom-to-fit" title="Fit" onClick=${() => { view.current = null; }} />
+                <${Button} size="small" variant="minimal" icon="zoom-to-fit" title="Fit" disabled=${showing} onClick=${() => { view.current = null; }} />
             </div>
             <div style=${{ flex: 1, position: "relative", overflow: "hidden" }}>
             <div ref=${setFrame} tabIndex=${0} role="application" aria-label=${`Isometric plan of ${layout.name}, with its people`}
@@ -233,7 +307,14 @@ export default function Office() {
                 onKeyDown=${onKeyDown} onKeyUp=${onKeyUp} onFocus=${() => setFocused(true)} onBlur=${onBlur}>
                 <canvas ref=${canvas} style=${{ position: "absolute", inset: 0, width: "100%", height: "100%", display: "block" }} />
             </div>
+            ${deck?.invite && !showing && stage && html`<${Invitation} invite=${deck.invite} maxWidth=${stage.usable - 24} dark=${theme.dark}
+                onAccept=${() => sim.present.accept(performance.now())} onLater=${() => sim.present.later(performance.now())} />`}
+            ${showing && stage && html`<${SlideDeck} show=${deck.show} box=${stage.card}
+                onPrev=${() => sim.present.prev(performance.now())} onNext=${() => sim.present.next(performance.now())}
+                onToggleAuto=${() => sim.present.toggleAuto()} onEnd=${() => sim.present.stop(performance.now())} />`}
             ${chatWith && html`<${ChatPanel} key=${chatWith.sessionId} employee=${chatWith} look=${sim?.people.get(chatWith.sessionId)?.look}
+                presentation=${snapshot.presentations?.find(p => p.sessionId === chatWith.sessionId) ?? null} presenting=${showing}
+                onPresent=${() => sim?.present.begin(chatWith.sessionId, performance.now(), true)}
                 onClose=${() => setTalkingTo(null)}
                 onWorking=${working => sim?.setWorking(chatWith.sessionId, "panel", working, performance.now())}
                 onTalk=${() => sim?.talk(chatWith.sessionId, performance.now())} />`}
@@ -266,6 +347,42 @@ function useAnimation(running, tick) {
         handle = requestAnimationFrame(loop);
         return () => cancelAnimationFrame(handle);
     }, [running]);
+}
+
+// ---- The camera of a presentation ----
+
+const FLIGHT = 1100;    // ms of a flight of the camera
+const CHAT_W = 424;     // what the chat panel takes on the right of the frame (chat.js: 400 wide, 12 from the edge) and a gap
+const STAGE_MARGIN = 70;    // around the screen, the presenter and the boss: room for their bubbles
+
+// Where the readable slide goes in the frame, and the region left for the meeting room: the slide on the left when the frame is
+// wide enough, else at the bottom; never under the chat panel.
+function stageLayout(size, chatOpen) {
+    const m = 12, usable = Math.max(280, size.width - (chatOpen ? CHAT_W : 0));
+    if (usable >= 760) {
+        const width = Math.min(520, Math.round(usable * 0.44));
+        const height = Math.min(size.height - 2 * m, Math.max(400, Math.round(width * 0.5625) + 120));
+        return { usable, card: { left: m, top: Math.round((size.height - height) / 2), width, height }, region: { x: width + 2 * m, y: 0, w: usable - width - 2 * m, h: size.height } };
+    }
+    const height = Math.min(340, Math.round(size.height * 0.5));
+    return { usable, card: { left: m, top: size.height - height - m, width: usable - 2 * m, height }, region: { x: 0, y: 0, w: usable, h: size.height - height - 2 * m } };
+}
+
+// The view that frames the points of the world `focus` ([x, y, z]) in `region` of the frame.
+function aim(focus, region) {
+    const points = focus.map(p => project(...p));
+    const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+    const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+    const scale = clamp(Math.min((region.w - STAGE_MARGIN * 2) / (maxX - minX), (region.h - STAGE_MARGIN * 2) / (maxY - minY)), MIN_SCALE, MAX_SCALE);
+    return { scale, tx: region.x + region.w / 2 - ((minX + maxX) / 2) * scale, ty: region.y + region.h / 2 - ((minY + maxY) / 2) * scale };
+}
+
+// The view `u` of the way from `a` to `b`: the point at the middle of the frame moves straight, the zoom evenly in its ratio.
+function between(a, b, u, size) {
+    const cx = size.width / 2, cy = size.height / 2;
+    const ax = (cx - a.tx) / a.scale, ay = (cy - a.ty) / a.scale, bx = (cx - b.tx) / b.scale, by = (cy - b.ty) / b.scale;
+    const scale = a.scale * (b.scale / a.scale) ** u, x = ax + (bx - ax) * u, y = ay + (by - ay) * u;
+    return { scale, tx: cx - x * scale, ty: cy - y * scale };
 }
 
 // The view that shows the whole office in the frame, with a margin.

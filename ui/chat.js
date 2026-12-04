@@ -3,7 +3,8 @@
 // employee's sub-agents sent it show folded. The chat is read again every few seconds, more often while the employee works. The badge
 // of the header opens the description of its job, which the boss rewrites there: the next prompt of the chat runs with the new one.
 // The pencil on its avatar opens its card (card.js): its model, its job description, and the icon and color of its avatar. The button
-// beside the job's badge fires the employee, once the boss confirms.
+// beside the job's badge fires the employee, once the boss confirms; before it, when the employee prepared a presentation, a button
+// shows it in the meeting room (green while the boss has not seen it).
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Card, Checkbox, Classes, Spinner, TextArea } from "@blueprintjs/core";
 import { Icon, Markdown, html, useAlta, useRpc, useTheme } from "codealta";
@@ -53,7 +54,8 @@ function JobEditor({ employee, onDone }) {
         </div>`;
 }
 
-export default function ChatPanel({ employee, look, onClose, onWorking, onTalk }) {
+// `presentation` is the last one the employee prepared (plugin.cs), or null; `onPresent` shows it in the meeting room, again if seen.
+export default function ChatPanel({ employee, look, presentation, presenting, onPresent, onClose, onWorking, onTalk }) {
     const alta = useAlta();
     const theme = useTheme();
     const input = useMemo(() => ({ sessionId: employee.sessionId }), [employee.sessionId]);
@@ -147,6 +149,9 @@ export default function ChatPanel({ employee, look, onClose, onWorking, onTalk }
                 </div>
                 <${Button} variant="minimal" size="small" icon="id-number" active=${editingJob} intent=${employee.instructions ? "primary" : "none"}
                     title=${employee.instructions ? "Descripción del puesto" : "Sin descripción del puesto: escribir una"} onClick=${() => setEditingJob(!editingJob)} />
+                ${presentation && html`<${Button} variant="minimal" size="small" icon=${html`<${Icon} name="presentation" size=${16} />`}
+                    intent=${presentation.pending ? "success" : "none"} disabled=${running || presenting} onClick=${onPresent}
+                    title=${running ? `${employee.name} está trabajando: la presentación, después` : `${presentation.pending ? "Ver la presentación" : "Ver de nuevo la presentación"} «${presentation.title}» en la sala de reuniones`} />`}
                 <${Button} variant="minimal" size="small" icon="blocked-person" intent="danger" title=${`Despedir a ${employee.name}`} onClick=${() => setFiring(true)} />
                 <${Button} variant="minimal" size="small" icon="share" title="Abrir en CodeAlta" onClick=${() => alta.host.openSession(employee.sessionId)} />
                 <${Button} variant="minimal" size="small" icon="cross" title="Cerrar" onClick=${onClose} />

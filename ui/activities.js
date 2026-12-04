@@ -124,8 +124,11 @@ export function createLife(world) {
     const say = (p, lines, now, ms = 3000) => world.say(p, typeof lines === "string" ? lines : pick(lines), now, ms);
     const sayMaybe = (p, chanceOf, lines, now, ms) => { if (chance(chanceOf)) say(p, lines, now, ms); };
     const atDesk = p => !p.path.length && Math.hypot(p.x - p.desk.x, p.y - p.desk.y) < 0.05;
-    const free = p => !p.boss && !p.working && !p.leaving;
+    // Not one that presents or waits to (present.js): it lives no other life meanwhile.
+    const free = p => !p.boss && !p.working && !p.leaving && !p.presenting;
     const near = (list, p) => list.filter(x => isFree(x.key)).sort((a, b) => dist(a.spot, p) - dist(b.spot, p));
+    // The stands of the rooms open to all: not the meeting room while a presentation holds it.
+    const stands = () => places.stands.filter(s => !world.closedRooms?.has(s.room));
     const scene = (x, y, z) => project(x, y, z);
 
     // ---- Thinking: what to do next ----
@@ -252,7 +255,7 @@ export function createLife(world) {
         if (!o) return false;
         let a = null, b = null;
         const middle = walk.freePoint({ x: (p.x + o.x) / 2, y: (p.y + o.y) / 2 });
-        for (const m of [middle, ...shuffle(places.stands)]) {
+        for (const m of [middle, ...shuffle(stands())]) {
             a = { x: m.x - 0.35, y: m.y };
             b = { x: m.x + 0.35, y: m.y };
             if (walk.isFree(a.x, a.y) && walk.isFree(b.x, b.y)) break;
@@ -461,7 +464,7 @@ export function createLife(world) {
     }
 
     function actWander(p, now) {
-        const stand = pick(places.stands);
+        const stand = pick(stands());
         if (!stand) return false;
         start(p, act("wander", [
             go({ x: stand.x + rand(-0.3, 0.3), y: stand.y + rand(-0.3, 0.3) }),
@@ -486,8 +489,8 @@ export function createLife(world) {
 
     // A free stand in a room (any room when it has none), a little off its middle.
     function standNear(room) {
-        const list = places.stands.filter(s => s.room === room);
-        const s = pick(list.length ? list : places.stands) ?? { x: walk.street.x, y: walk.street.y - 2 };
+        const list = stands().filter(s => s.room === room);
+        const s = pick(list.length ? list : stands()) ?? { x: walk.street.x, y: walk.street.y - 2 };
         return { x: s.x + rand(-0.25, 0.25), y: s.y + rand(-0.2, 0.2) };
     }
 

@@ -2,7 +2,8 @@
 // cat and the robot vacuum. An employee who is hired comes in by the front door and walks to its desk; one who is fired packs
 // its things in a box, cries a little and walks out, waving at the door (farewell.js); the others sit at their desks and, between
 // two stays there, make a coffee, look out of a window, talk with a colleague… (activities.js). One whose chat works goes back to its desk and types; when its chat ends a turn, it cheers and shows a "!" until
-// its chat is opened. The sub-agents an employee calls come in, sit at its table and leave when done (subagents.js).
+// its chat is opened. The sub-agents an employee calls come in, sit at its table and leave when done (subagents.js). One that
+// prepared a presentation takes the boss to the meeting room when its turn ends, and shows it on the wall screen (present.js).
 //
 // Positions are in meters of the world (see iso.js); a person stands with its feet at (x, y). `lift` raises a seated person to its
 // seat. Everything here is plain data the view draws. `now` is given to every call (performance.now() in the page), so that the
@@ -18,12 +19,15 @@ import { createUse } from "./use.js";
 import { CHEERS, pick } from "./phrases.js";
 import { createSubAgents } from "./subagents.js";
 import { createFarewell } from "./farewell.js";
+import { createPresent } from "./present.js";
 
 const WALK_SPEED = 1.5;      // meters per second
 const BOSS_SPEED = 110;      // screen pixels per second, the same in every direction of the screen
 const STRIDE = 6.5;          // radians of the walk cycle per meter
 const CHAIR_TOP = 0.5;       // the seat of an office chair
 const SEATED_HIP = 0.3;      // where a seated character's hip is drawn, above its feet: a seat higher than that lifts it
+const WALKED = 1500;         // ms after the keys last walked the boss during which he is still taken as walked
+const NO_KEYS = new Set();
 
 const rand = (a, b) => a + Math.random() * (b - a);
 
@@ -61,6 +65,10 @@ export function createSim(layout, walk, now = performance.now()) {
     const use = createUse(world);
     const crew = createSubAgents(world);
     const farewell = createFarewell(world);
+    // Where the boss sits back after a presentation (present.js), which holds him while it runs.
+    world.bossSeat = { ...bossSeat, pose: "sitDesk", lift: CHAIR_TOP - SEATED_HIP };
+    const shows = createPresent(world);
+    let walkedAt = -Infinity;
     let initialized = false, activityKnown = false;
     let target = null;
 
@@ -121,6 +129,7 @@ export function createSim(layout, walk, now = performance.now()) {
         const present = new Set(staff.map(e => e.sessionId));
         for (const person of people.values()) {
             if (present.has(person.id) || person.leaving) continue;
+            shows.abort(person.id, now);
             farewell.leave(person, now);
         }
         for (const employee of staff) {
@@ -192,6 +201,7 @@ export function createSim(layout, walk, now = performance.now()) {
             return;
         }
         if (boss.act) life.interrupt(boss, now);
+        walkedAt = now;
         boss.seated = false;
         boss.pose = "stand";
         boss.lift = 0;
@@ -219,6 +229,7 @@ export function createSim(layout, walk, now = performance.now()) {
         if (person.working === next) return;
         person.working = next;
         if (next) {
+            shows.abort(id, now);   // the boss wrote to it: its presentation, or its invitation, ends
             person.desk.pose = "type";
             const atDesk = !person.path.length && Math.hypot(person.x - person.desk.x, person.y - person.desk.y) < 0.05;
             life.interrupt(person, now);
@@ -239,7 +250,10 @@ export function createSim(layout, walk, now = performance.now()) {
         for (const person of people.values()) {
             setWorking(person.id, "plugin", working.has(person.id), now);
             const next = waiting.has(person.id);
-            if (next && !person.unread && activityKnown) celebrate(person, now);
+            if (next && !person.unread && activityKnown) {
+                celebrate(person, now);
+                shows.turnEnded(person.id, now);
+            }
             person.unread = next;
         }
         activityKnown = true;
@@ -260,8 +274,12 @@ export function createSim(layout, walk, now = performance.now()) {
     }
 
     function update(dt, now, keys) {
-        moveBoss(dt, now, keys);
+        // A presentation holds the boss: the keys do not walk him, and he walks where it sends him.
+        moveBoss(dt, now, shows.holdsBoss ? NO_KEYS : keys);
+        // Only along a way: without one, `step` would take him as standing still while the keys walk him.
+        if (boss.path.length && step(boss, dt, WALK_SPEED)) arrive(boss, now);
         life.run(boss, now, dt);
+        shows.update(dt, now, { walking: now - walkedAt < WALKED });
         for (const person of [...people.values()]) {
             blink(person, now);
             if (step(person, dt, person.speed ?? WALK_SPEED)) arrive(person, now);
@@ -357,6 +375,7 @@ export function createSim(layout, walk, now = performance.now()) {
                     item: person.item,
                     sad: !!person.sad,
                     crying: !!person.cryUntil && now < person.cryUntil,
+                    clapping: !!person.clapUntil && now < person.clapUntil,
                     fill: person.boxFill ?? 0,
                 },
             };
@@ -390,7 +409,10 @@ export function createSim(layout, walk, now = performance.now()) {
         syncStaff, setWorking, setActivity, seen, talk, update, figures, actors, desks: deskStates, lights, boss, people,
         // The sub-agents of the staff as the plugin sends them (see subagents.js), and the people that show them.
         syncSubAgents: crew.sync, subAgents: crew.subs,
-        fx: world.fx, marks: { ink: world.ink, wiggles: world.wiggles },
+        fx: world.fx, marks: { ink: world.ink, wiggles: world.wiggles, get slide() { return shows.wall; } },
+        // The presentations of the employees (present.js), and whether the office is in view (they start by themselves only then).
+        present: shows,
+        setVisible: (visible, now) => shows.setVisible(visible, now),
         get notes() { return world.notes; },
         get target() { return target; },
         // E: the boss uses what is near. A click uses a thing from afar (`clickable` gives them with their boxes, see use.js).

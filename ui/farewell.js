@@ -93,11 +93,11 @@ export function createFarewell(world) {
 
     // One or two colleagues who are not busy wave back, and one says something.
     function replies(p, now) {
-        const others = [...world.people.values()].filter(o => o !== p && !o.leaving && !o.working && o.pose !== "lie");
+        const others = [...world.people.values()].filter(o => o !== p && !o.leaving && !o.working && !o.presenting && o.pose !== "lie");
         others.sort(() => Math.random() - 0.5);
         others.slice(0, 2).forEach((o, i) => {
             world.later(400 + i * 500, now => {
-                if (o.leaving || o.working) return;
+                if (o.leaving || o.working || o.presenting) return;
                 o.waveUntil = now + 2200;
                 if (i === 0) world.say(o, pick(FIRED_REPLY), now, 2400);
             }, now);

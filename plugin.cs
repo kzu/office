@@ -381,6 +381,24 @@ public sealed class OfficePlugin : PluginBase
         return job?.Length > MaxJob ? throw new PluginRpcException("invalid_job", $"The job description has {MaxJob} characters at most.") : job;
     }
 
+    // The icon of an avatar as it is kept: the kebab-case name of a Lucide icon, null for the initial of the name.
+    private static string? IconOf(string? text)
+    {
+        var icon = string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+        return icon is not null && (icon.Length > 64 || !icon.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-'))
+            ? throw new PluginRpcException("invalid_icon", "The icon is the name of a Lucide icon, such as `rocket`.")
+            : icon;
+    }
+
+    // The color of an avatar as it is kept: #rrggbb in lowercase, null for the color of the shirt.
+    private static string? ColorOf(string? text)
+    {
+        var color = string.IsNullOrWhiteSpace(text) ? null : text.Trim().ToLowerInvariant();
+        return color is not null && (color.Length != 7 || color[0] != '#' || !color[1..].All(char.IsAsciiHexDigit))
+            ? throw new PluginRpcException("invalid_color", "The color is written #rrggbb.")
+            : color;
+    }
+
     // The providers configured in CodeAlta, each with its models and the efforts of each model.
     private async ValueTask<HiringOptions> ReadHiringOptionsAsync(CancellationToken cancellationToken)
     {
@@ -438,6 +456,8 @@ public sealed class OfficePlugin : PluginBase
         var projects = wanted.Count == 0 ? [] : (await ReadProjectsAsync(cancellationToken)).Where(project => wanted.Contains(project.Id)).ToList();
         if (projects.Count != wanted.Distinct().Count()) throw new PluginRpcException("unknown_project", "A chosen project is no longer a project of CodeAlta.");
         var job = JobOf(request.Instructions);
+        var icon = IconOf(request.Icon);
+        var color = ColorOf(request.Color);
 
         List<string> args = ["session", "create", "--global", "--title", name, "--provider", request.Provider, "--model", request.Model];
         if (!string.IsNullOrWhiteSpace(request.Effort)) args.AddRange(["--reasoning", request.Effort]);
@@ -450,7 +470,7 @@ public sealed class OfficePlugin : PluginBase
         }
 
         var employee = _state.Hire(new OfficeEmployee(name, sessionId, "", request.Provider, request.Model, string.IsNullOrWhiteSpace(request.Effort) ? null : request.Effort,
-            DateTimeOffset.UtcNow, projects, job, request.ReadsHandbook ?? true));
+            DateTimeOffset.UtcNow, projects, job, request.ReadsHandbook ?? true, icon, color));
         await Services.State.WriteJsonAsync(PluginStateScope.User, StaffKey, _state.Read().Staff, cancellationToken);
         return employee;
     }
@@ -482,12 +502,8 @@ public sealed class OfficePlugin : PluginBase
         var employee = Employee(request.SessionId);
         if (string.IsNullOrWhiteSpace(request.Provider) || string.IsNullOrWhiteSpace(request.Model)) throw new PluginRpcException("invalid_model", "Choose a provider and a model.");
         var job = JobOf(request.Instructions);
-        var icon = string.IsNullOrWhiteSpace(request.Icon) ? null : request.Icon.Trim();
-        if (icon is not null && (icon.Length > 64 || !icon.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-')))
-            throw new PluginRpcException("invalid_icon", "The icon is the name of a Lucide icon, such as `rocket`.");
-        var color = string.IsNullOrWhiteSpace(request.Color) ? null : request.Color.Trim().ToLowerInvariant();
-        if (color is not null && (color.Length != 7 || color[0] != '#' || !color[1..].All(char.IsAsciiHexDigit)))
-            throw new PluginRpcException("invalid_color", "The color is written #rrggbb.");
+        var icon = IconOf(request.Icon);
+        var color = ColorOf(request.Color);
 
         if (request.Provider != employee.Provider)
         {
@@ -640,10 +656,11 @@ public sealed class OfficePlugin : PluginBase
 
     /// <summary>
     /// A hire asked by the form. <paramref name="Effort"/> empty keeps the default effort of the model; <paramref name="ProjectIds"/> are
-    /// the projects of CodeAlta assigned to the employee, none or several.
+    /// the projects of CodeAlta assigned to the employee, none or several; <paramref name="Icon"/> and <paramref name="Color"/> are those of
+    /// its avatar, as in <see cref="UpdateRequest"/>.
     /// </summary>
     public sealed record HireRequest(string? Name, string? Provider, string? Model, string? Effort, IReadOnlyList<string>? ProjectIds, string? Instructions = null,
-        bool? ReadsHandbook = null);
+        bool? ReadsHandbook = null, string? Icon = null, string? Color = null);
 
     /// <summary>
     /// The card of an employee, saved: its model, its job description (<paramref name="Instructions"/>, empty for none), the Lucide icon of its

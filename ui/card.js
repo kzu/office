@@ -19,6 +19,9 @@ const ICONS = [
     "truck",
 ];
 
+// One of those icons, by chance: the one a new employee starts with.
+export const randomIcon = () => ICONS[Math.floor(Math.random() * ICONS.length)];
+
 // Every Lucide icon, by the kebab-case name `Icon` of codealta takes: it turns each part of the name to a capital and looks it up in
 // the same `icons` of lucide-react. A name that would not come back to its key is left out. Built once, when a card first opens.
 let allIcons = null;
@@ -50,7 +53,7 @@ export function Avatar({ employee, look, icon = employee.icon, color = employee.
         </span>`;
 }
 
-function ColorPicker({ look, value, onChange }) {
+export function ColorPicker({ look, value, onChange }) {
     const swatch = (color) => html`
         <button key=${color ?? "shirt"} type="button" title=${color ?? "El color de su camisa"} onClick=${() => onChange(color)}
             style=${{ width: 26, height: 26, borderRadius: 13, cursor: "pointer", padding: 0, background: color ?? look?.shirt ?? "#8d99ae",
@@ -60,7 +63,7 @@ function ColorPicker({ look, value, onChange }) {
 
 // The icons of the office, with the one chosen when it is another, then "…", which opens the browser of every icon; or, while a
 // search is written, the icons it finds, and "…" opens the browser on that search.
-function IconPicker({ employee, look, color, value, onChange, dark }) {
+export function IconPicker({ employee, look, color, value, onChange, dark }) {
     const [query, setQuery] = useState("");
     const [browsing, setBrowsing] = useState(false);
     const searching = query.trim().length > 0;

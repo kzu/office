@@ -34,6 +34,9 @@ export function hash(text) {
     return h >>> 0;
 }
 
+// The shirt of the brand of a provider, null for one without: what the hiring form shows before the chat exists.
+export const brandShirt = provider => PROVIDER_COLORS[provider] ?? null;
+
 // The look of an employee, the same at every drawing: derived from the id of its chat, its shirt and badge from its provider.
 export function lookFor(employee) {
     const h = hash(employee.sessionId);

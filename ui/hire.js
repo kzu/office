@@ -1,13 +1,16 @@
-// The hiring form: a name, the model chip (a provider configured in CodeAlta, one of its models and a reasoning effort) and the
+// The hiring form: a name, with beside it the icon of its avatar (one of the office's, by chance, until the boss picks another; "…"
+// opens every icon) and its color (the pickers of the employee card), the model chip (a provider configured in CodeAlta, one of its models and a reasoning effort) and the
 // projects of CodeAlta the employee works on, none or several, and the description of its job (optional; the boss changes it later
 // from its chat panel). Hiring creates a chat of CodeAlta (a global session titled with the name) on that model, and the employee takes
 // a free desk of the office. The plugin tells the chat its projects and its job description with each prompt, and the employee
 // handbook when its tick is on; the handbook, one for all the employees, opens from here to read or change.
 import { useState } from "react";
-import { Button, Callout, Checkbox, Classes, Dialog, DialogBody, DialogFooter, FormGroup, InputGroup, Spinner, TextArea } from "@blueprintjs/core";
+import { Button, Callout, Checkbox, Classes, Dialog, DialogBody, DialogFooter, FormGroup, InputGroup, PopoverNext, Spinner, TextArea } from "@blueprintjs/core";
 import { html, useAlta, useRpc, useTheme } from "codealta";
 import ModelChip, { startingEffort } from "./model-chip.js";
 import HandbookDialog from "./handbook.js";
+import { Avatar, ColorPicker, IconPicker, randomIcon } from "./card.js";
+import { brandShirt } from "./people.js";
 
 const MAX_JOB = 4000;   // as plugin.cs takes it
 
@@ -32,6 +35,17 @@ function ProjectPicker({ projects, selected, onChange }) {
         </div>`;
 }
 
+// A button with a chevron that opens a panel below it, as the model chip does; `pick` hands the panel a choice and closes it.
+function DropButton({ title, face, panel }) {
+    const [open, setOpen] = useState(false);
+    return html`
+        <${PopoverNext} content=${html`<div style=${{ padding: 12 }}>${panel(() => setOpen(false))}</div>`} isOpen=${open}
+            onClose=${() => setOpen(false)} placement="bottom-end">
+            <${Button} variant="outlined" title=${title} onClick=${() => setOpen(!open)} endIcon=${open ? "chevron-up" : "chevron-down"}
+                style=${{ padding: "2px 8px" }}>${face}<//>
+        <//>`;
+}
+
 export default function HireDialog({ onClose, onHired }) {
     const alta = useAlta();
     const theme = useTheme();
@@ -39,6 +53,8 @@ export default function HireDialog({ onClose, onHired }) {
     const providers = hiring.data?.providers ?? [];
 
     const [name, setName] = useState("");
+    const [icon, setIcon] = useState(randomIcon);
+    const [color, setColor] = useState(null);     // null: the color of its shirt
     const [choice, setChoice] = useState(null);   // { providerId, modelId, effort }; null until the user picks one
     const [projectIds, setProjectIds] = useState([]);
     const [instructions, setInstructions] = useState("");
@@ -57,13 +73,17 @@ export default function HireDialog({ onClose, onHired }) {
         effort: startModel?.efforts.includes(preferred?.effort) ? preferred.effort : startingEffort(startModel),
     };
 
+    // The avatar as it will be: before the chat exists, its shirt is known only by the brand of the provider.
+    const avatarOf = { name: name.trim() || "?" };
+    const look = { shirt: brandShirt(value.providerId) };
+
     const submit = async () => {
         if (!name.trim() || !value.modelId || busy) return;
         setBusy(true);
         setError(null);
         try {
             const employee = await alta.rpc.invoke("office.hire",
-                { name: name.trim(), provider: value.providerId, model: value.modelId, effort: value.effort, projectIds, instructions: instructions.trim() || null, readsHandbook }, { signal: alta.closed });
+                { name: name.trim(), provider: value.providerId, model: value.modelId, effort: value.effort, projectIds, instructions: instructions.trim() || null, readsHandbook, icon, color }, { signal: alta.closed });
             alta.host.notify(`${employee.name} trabaja ahora en la oficina.`, { tone: "success" });
             onHired?.(employee);
             onClose();
@@ -81,8 +101,22 @@ export default function HireDialog({ onClose, onHired }) {
                 ? html`<${Callout} intent="warning" title="No hay proveedores">Configura un proveedor en Ajustes > Proveedores de CodeAlta.<//>`
                 : html`
                     <${FormGroup} label="Nombre" labelFor="office-hire-name">
-                        <${InputGroup} id="office-hire-name" autoFocus value=${name} maxLength=${40} placeholder="Clara"
-                            onChange=${e => setName(e.target.value)} onKeyDown=${e => { if (e.key === "Enter") submit(); }} />
+                        <div style=${{ display: "flex", gap: 6 }}>
+                            <div style=${{ flex: 1, minWidth: 0 }}>
+                                <${InputGroup} id="office-hire-name" autoFocus value=${name} maxLength=${40} placeholder="Clara"
+                                    onChange=${e => setName(e.target.value)} onKeyDown=${e => { if (e.key === "Enter") submit(); }} />
+                            </div>
+                            <${DropButton} title="Icono" face=${html`<${Avatar} employee=${avatarOf} look=${look} icon=${icon} color=${color} size=${22} />`}
+                                panel=${close => html`<div style=${{ width: 360 }}>
+                                    <${IconPicker} employee=${avatarOf} look=${look} color=${color} value=${icon} dark=${theme.dark}
+                                        onChange=${picked => { setIcon(picked); close(); }} />
+                                </div>`} />
+                            <${DropButton} title="Color" face=${html`<span style=${{ display: "inline-block", width: 18, height: 18, borderRadius: 9,
+                                    background: color ?? look.shirt ?? "#8d99ae" }} />`}
+                                panel=${close => html`<div style=${{ width: 218 }}>
+                                    <${ColorPicker} look=${look} value=${color} onChange=${picked => { setColor(picked); close(); }} />
+                                </div>`} />
+                        </div>
                     <//>
                     <${FormGroup} label="Modelo">
                         <${ModelChip} providers=${providers} value=${value} onChange=${setChoice} />

@@ -21,7 +21,8 @@ trust: a plugin runs inside CodeAlta with your rights.
 ## Use
 
 - The **Office** button of the title bar, `Office: open` in the search (`Ctrl+P`), or `alta office open` opens the canvas.
-- **Contratar** hires an employee: a name, a provider configured in CodeAlta, one of its models and a reasoning effort, the
+- **Contratar** hires an employee: a name, with beside it the icon of its avatar (one of the card's 24, by chance, until you pick
+  another; **…** opens every icon) and its color, a provider configured in CodeAlta, one of its models and a reasoning effort, the
   projects of CodeAlta it works on (none or several), and the description of its job (optional: its role, its objectives, the rules
   that are its alone), and whether it reads the employee handbook (**Leer Manual del Empleado**, on by default). It creates a chat of
   CodeAlta with that name on that model and opens it; with each prompt of that chat, the plugin tells it who it is, its projects,
@@ -93,7 +94,7 @@ trust: a plugin runs inside CodeAlta with your rights.
 | `ui/phrases.js` | What people say, in Spanish, after trabajo. |
 | `ui/walk.js` | Where people can walk (a grid blocked by walls and furniture, with the street in front of the door) and the way between two points. |
 | `ui/chat.js` | The panel to talk to an employee: its chat read every few seconds (`office.chat.read`) the messages sent as yours (`office.chat.send`), the editor of the employee's job description (`office.job`), the avatar that opens its card, and the button that fires the employee. |
-| `ui/hire.js` | The hiring form: name, the model chip (`ui/model-chip.js`), the projects, read from CodeAlta, the job description, and the tick of the employee handbook with the button that opens it. |
+| `ui/hire.js` | The hiring form: name, the icon and the color of the avatar (the pickers of `ui/card.js`), the model chip (`ui/model-chip.js`), the projects, read from CodeAlta, the job description, and the tick of the employee handbook with the button that opens it. |
 | `ui/handbook.js` | The window of the employee handbook: the text for all the employees, read and saved (`office.handbook.read`, `office.handbook.save`). |
 | `ui/card.js` | The card of an employee (`office.update`): the model chip, its job description, the icon and the color of its avatar; the avatar itself; and the confirmation that fires an employee (`office.fire`). |
 | `ui/iso.js` | The geometry: the isometric projection, the scene built from the layout (floors, walls with their windows and doors, furniture as boxes, and paintings on the planes of the scene where boxes are not enough), what lights or moves in it (`fixtures`), and the back-to-front sort. |

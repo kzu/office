@@ -50,9 +50,11 @@ export default function Office() {
     const view = useRef(null);
     const [dragging, setDragging] = useState(false);
 
-    const scene = useMemo(() => (layout ? buildScene(layout, wallMode, staff) : null), [layout, wallMode, snapshot?.revision]);
+    // Every snapshot brings the layout as a new object, also when it did not change: what depends on it follows its content.
+    const layoutKey = useMemo(() => (layout ? JSON.stringify(layout) : null), [layout]);
+    const scene = useMemo(() => (layout ? buildScene(layout, wallMode, staff) : null), [layoutKey, wallMode, snapshot?.revision]);
     const prepared = useMemo(() => (scene ? prepare(scene) : null), [scene]);
-    const sim = useMemo(() => (layout ? createSim(layout, buildWalk(layout)) : null), [layout]);
+    const sim = useMemo(() => (layout ? simFor(layout, layoutKey) : null), [layoutKey]);
     const fitted = useMemo(() => (scene && size ? fit(scene.bounds, size) : null), [scene, size]);
     const currentView = () => view.current ?? fitted;
 
@@ -200,25 +202,24 @@ export default function Office() {
 
     return html`
         <div ref=${setRoot} style=${{ display: "flex", flexDirection: "column", height }}>
-            <div style=${{ display: "flex", gap: 8, alignItems: "center", padding: "8px 12px", flexWrap: "wrap" }}>
+            <div style=${{ display: "flex", gap: 6, alignItems: "center", padding: "2px 8px", fontSize: 12, whiteSpace: "nowrap" }}>
                 <strong>${layout.name}</strong>
-                <${Tag} minimal round>${layout.desks.length} desks<//>
-                <${Tag} minimal round>${layout.rooms.length} rooms<//>
-                <${Tag} minimal round>${staff.length} ${staff.length === 1 ? "employee" : "employees"}<//>
-                <span style=${{ flex: 1 }} />
-                ${hover?.employee
-                    ? html`<span className="alta-muted">${hover.employee.name} · ${hover.employee.provider}:${hover.employee.model}${hover.employee.effort ? "@" + hover.employee.effort : ""} · click to talk</span>`
-                    : hover?.thing
-                        ? html`<span className="alta-muted">${hover.thing} · click</span>`
-                        : hover?.room
-                            ? html`<span className="alta-muted">${hover.room.name} · ${hover.tile.x}, ${hover.tile.y}</span>`
-                            : html`<span className="alta-muted">${focused ? "W A S D or the arrows: walk as the boss · E: use what is near" : "Click the office, then W A S D to walk as the boss"}</span>`}
-                <${Button} size="small" intent="primary" icon="new-person" onClick=${() => setHiring(true)}>Contratar<//>
-                <${ButtonGroup}>
+                <${Tag} minimal round title=${`${layout.desks.length} desks · ${layout.rooms.length} rooms`}>${staff.length} ${staff.length === 1 ? "employee" : "employees"}<//>
+                <span className="alta-muted" style=${{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", textAlign: "right" }}>
+                    ${hover?.employee
+                        ? `${hover.employee.name} · ${hover.employee.provider}:${hover.employee.model}${hover.employee.effort ? "@" + hover.employee.effort : ""} · click to talk`
+                        : hover?.thing
+                            ? `${hover.thing} · click`
+                            : hover?.room
+                                ? `${hover.room.name} · ${hover.tile.x}, ${hover.tile.y}`
+                                : focused ? "W A S D or the arrows: walk as the boss · E: use what is near" : "Click the office, then W A S D to walk as the boss"}
+                </span>
+                <${Button} size="small" variant="minimal" intent="primary" icon="new-person" onClick=${() => setHiring(true)}>Contratar<//>
+                <${ButtonGroup} variant="minimal">
                     ${WALL_MODES.map(mode => html`<${Button} key=${mode} size="small" active=${wallMode === mode} onClick=${() => setWallMode(mode)}>${WALL_LABELS[mode]}<//>`)}
                 <//>
-                <${Button} size="small" icon="tag" active=${labels} onClick=${() => setLabels(!labels)}>Labels<//>
-                <${Button} size="small" icon="zoom-to-fit" onClick=${() => { view.current = null; }}>Fit<//>
+                <${Button} size="small" variant="minimal" icon="tag" title="Labels" active=${labels} onClick=${() => setLabels(!labels)} />
+                <${Button} size="small" variant="minimal" icon="zoom-to-fit" title="Fit" onClick=${() => { view.current = null; }} />
             </div>
             <div style=${{ flex: 1, position: "relative", overflow: "hidden" }}>
             <div ref=${setFrame} tabIndex=${0} role="application" aria-label=${`Isometric plan of ${layout.name}, with its people`}
@@ -234,6 +235,15 @@ export default function Office() {
             </div>
             ${hiring && html`<${HireDialog} onClose=${() => setHiring(false)} onHired=${employee => openChat(employee.sessionId)} />`}
         </div>`;
+}
+
+// The life of the office outlives the component: leaving the page unmounts it, and coming back finds everyone where they were. The
+// module stays loaded until the plugin or this file changes; a new layout starts a new life.
+let kept = null;   // { key, sim }
+
+function simFor(layout, key) {
+    if (kept?.key !== key) kept = { key, sim: createSim(layout, buildWalk(layout)) };
+    return kept.sim;
 }
 
 // Calls `tick(dt, now)` at each frame of the screen while `running`; dt in seconds, at most a twentieth of one.

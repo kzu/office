@@ -1,6 +1,6 @@
 // The hiring form: a name, the model chip (a provider configured in CodeAlta, one of its models and a reasoning effort) and the
 // projects of CodeAlta the employee works on, none or several. Hiring creates a chat of CodeAlta (a global session titled with the
-// name) on that model and opens it, and the employee takes a free desk of the office. The plugin tells the chat its projects.
+// name) on that model, and the employee takes a free desk of the office. The plugin tells the chat its projects.
 import { useState } from "react";
 import { Button, Callout, Checkbox, Classes, Dialog, DialogBody, DialogFooter, FormGroup, InputGroup, Spinner } from "@blueprintjs/core";
 import { html, useAlta, useRpc, useTheme } from "codealta";
@@ -59,8 +59,6 @@ export default function HireDialog({ onClose, onHired }) {
             alta.host.notify(`${employee.name} trabaja ahora en la oficina.`, { tone: "success" });
             onHired?.(employee);
             onClose();
-            // CodeAlta loads a session when it is opened: the chat of the employee is opened at once, empty, so that it is there.
-            alta.host.openSession(employee.sessionId);
         } catch (failure) {
             setError(failure?.message ?? String(failure));
             setBusy(false);

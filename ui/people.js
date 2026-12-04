@@ -1,0 +1,596 @@
+// The people of the office: chibi characters drawn with canvas paths, after the characters of the trabajo project — isometric 3/4
+// views, a walk cycle, poses, hair styles, glasses, a tie and a badge.
+//
+// A character is drawn with its feet at (0, 0) of the context, in screen pixels at a zoom of 1. Its direction is a direction of the
+// world: "right" is +X (lower right of the screen), "down" is +Y (lower left), "up" is −Y and "left" is −X. Facing right or down, it
+// shows its front; facing up or left, its back. The ones that point to the left of the screen are mirrored.
+
+const TAU = Math.PI * 2;
+
+// ---- Colors -------------------------------------------------------------------------------------------------------------------
+
+const SKINS = ["#f1c27d", "#e0ac69", "#c68642", "#8d5524", "#ffdbac"];
+const HAIRS = ["#2c1b10", "#4a2c1a", "#a0522d", "#e6c35c", "#1a1a1a", "#b0b0b0", "#c0392b"];
+const PANTS = ["#2f3e46", "#3d405b", "#4a4e69", "#5c4d3c", "#264653", "#33415c"];
+const SHOES = ["#3a3a48", "#6b4f3a", "#2b2d42", "#8d99ae"];
+const SHIRTS = ["#e07a5f", "#2a9d8f", "#e9c46a", "#3a86ff", "#8338ec", "#ef476f", "#06d6a0", "#f4a261"];
+export const HAIR_STYLES = 8;
+
+// The shirt and the badge of an employee, by the provider of its model: the colors of the brands where there is one.
+const PROVIDER_COLORS = {
+    claude: "#d97757", codex: "#10a37f", openai: "#10a37f", copilot: "#24292f", cursor: "#8b5cf6",
+    "grok-build": "#1d1d1f", grok: "#1d1d1f", gemini: "#4285f4", "antigravity-acp": "#4285f4",
+};
+
+// The boss: dark suit, red tie, a gold star on the badge.
+export const BOSS_LOOK = {
+    shirt: "#22223b", skin: "#e0ac69", hair: "#1a1a1a", pants: "#22223b", shoes: "#111111",
+    hairStyle: 7, glasses: false, tie: "#e63946", badge: { letter: "★", color: "#d4af37" },
+};
+
+export function hash(text) {
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+    return h >>> 0;
+}
+
+// The look of an employee, the same at every drawing: derived from the id of its chat, its shirt and badge from its provider.
+export function lookFor(employee) {
+    const h = hash(employee.sessionId);
+    const color = PROVIDER_COLORS[employee.provider] ?? SHIRTS[h % SHIRTS.length];
+    return {
+        shirt: color,
+        skin: SKINS[(h >>> 3) % SKINS.length],
+        hair: HAIRS[(h >>> 5) % HAIRS.length],
+        hairStyle: h % HAIR_STYLES,
+        glasses: (h >>> 4) % 4 === 0,
+        pants: PANTS[(h >>> 7) % PANTS.length],
+        shoes: SHOES[(h >>> 11) % SHOES.length],
+        badge: { letter: (employee.provider?.[0] ?? "?").toUpperCase(), color: shade(color, color === "#1d1d1f" ? 0.25 : 0) },
+    };
+}
+
+// ---- Helpers ------------------------------------------------------------------------------------------------------------------
+
+function rgb(hex) {
+    let h = hex.replace("#", "");
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    const n = parseInt(h.slice(0, 6), 16) || 0;
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+// A color mixed toward white (amount > 0) or black (amount < 0).
+export function shade(hex, amount) {
+    const [r, g, b] = rgb(hex);
+    const to = amount < 0 ? 0 : 255, t = Math.abs(amount);
+    const m = c => Math.round(c + (to - c) * t);
+    return `rgb(${m(r)},${m(g)},${m(b)})`;
+}
+
+const circle = (c, x, y, r) => { c.beginPath(); c.arc(x, y, r, 0, TAU); };
+const ell = (c, x, y, rx, ry, rot = 0) => { c.beginPath(); c.ellipse(x, y, Math.max(0, rx), Math.max(0, ry), rot, 0, TAU); };
+const line = (c, x1, y1, x2, y2) => { c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.stroke(); };
+const rr = (c, x, y, w, h, r) => { c.beginPath(); c.roundRect(x, y, w, h, r); };
+
+// ---- Drawing -----------------------------------------------------------------------------------------------------------------
+
+const SEATED = ["sit", "sitDesk", "type", "read"];
+const R = 11;   // head radius
+
+// The height of a character above its feet, in screen pixels at a zoom of 1 and its scale 1: for the box it takes in the scene.
+export const HEIGHT = 50;
+
+/**
+ * Draws a character with its feet at (x, y). `st` is { dir, pose, moving, walk (the phase of the walk cycle), t (seconds),
+ * talking, blink, happy, item (what it holds: "cup", "book", "apple", "can" or null), lie (for the pose "lie": the angle on the
+ * screen of the axis it lies along, its head toward the back) }.
+ */
+export function drawCharacter(c, x, y, look, st) {
+    if (st.pose === "lie" && !st.moving) {
+        // Lying on its back along an axis of the world, asleep: the standing figure turned, its head up the axis.
+        const a = st.lie ?? Math.atan2(1, 2);
+        c.fillStyle = "rgba(40,30,20,.18)";
+        ell(c, x, y + 3, 26, 7, a);
+        c.fill();
+        c.save();
+        c.translate(x + Math.cos(a) * 20, y + Math.sin(a) * 20 - 6);
+        c.rotate(a - Math.PI / 2);
+        body(c, look, { ...st, pose: "stand", dir: "right", asleep: true, talking: false, item: null });
+        c.restore();
+        return;
+    }
+    const t = st.t;
+    const pose = st.moving ? "walk" : st.pose;
+    let dx = 0, dy = 0;
+    if (pose === "walk") dy = -Math.abs(Math.sin(st.walk)) * 1.8;
+    else if (pose === "dance") {
+        dy = -Math.abs(Math.sin(t * 7)) * 5;
+        dx = Math.sin(t * 3.5) * 3;
+    } else if (pose === "cheer") dy = -Math.abs(Math.sin(t * 8)) * 10;
+    // The shadow on the ground, smaller when hopping.
+    c.fillStyle = "rgba(40,30,20,.24)";
+    ell(c, x, y + 0.5, 12 + dy * 0.25, 5.5 + dy * 0.1);
+    c.fill();
+    c.save();
+    c.translate(x + dx, y + dy);
+    body(c, look, st);
+    c.restore();
+}
+
+function body(c, look, st) {
+    const t = st.t;
+    const pose = st.moving ? "walk" : st.pose;
+    const front = st.dir === "down" || st.dir === "right";
+    const flip = st.dir === "down" || st.dir === "left";
+    if (flip) c.scale(-1, 1);
+    const seated = !st.moving && SEATED.includes(st.pose);
+    const drop = seated ? 7 : pose === "crouch" ? 9 : 0;
+    const hipY = -12 + drop;
+    const torsoTop = -27 + drop;
+    const torsoBot = -11 + drop;
+    const headY = -38 + drop + (pose === "crouch" ? 1 : 0);
+    const tw = 8.6;
+    const T = front ? 2.6 : 0;   // the 3/4 turn: the face looks to the right of the drawing before it is mirrored
+    const sleeve = shade(look.shirt, -0.14);
+    const walkSwing = pose === "walk" ? Math.sin(st.walk) : 0;
+    c.lineCap = "round";
+    c.lineJoin = "round";
+
+    // ---- The hands for the pose ----
+    let hl = [-(tw + 2), torsoBot - 1 - walkSwing * 2];
+    let hr = [tw + 2, torsoBot - 1 + walkSwing * 2];
+    let armsUp = false;
+    let armsForward = false;   // seen from the back, the hands forward: typing at a desk
+    switch (pose) {
+        case "stretch":
+            hl = [-6, headY - 15];
+            hr = [6, headY - 15];
+            armsUp = true;
+            break;
+        case "cheer": {
+            const w = Math.sin(t * 16) * 2;
+            hl = [-14, headY - 9 + w];
+            hr = [14, headY - 9 - w];
+            armsUp = true;
+            break;
+        }
+        case "dance": {
+            const w = Math.sin(t * 7) * 9;
+            hl = [-14, torsoTop - 2 + w];
+            hr = [14, torsoTop - 2 - w];
+            armsUp = true;
+            break;
+        }
+        case "wave":
+            hr = [14, headY - 6 + Math.sin(t * 12) * 3];
+            armsUp = true;
+            break;
+        case "use":
+            if (!front) {
+                hr = [7 + Math.sin(t * 5) * 4, headY - 4 + Math.cos(t * 7) * 3];
+                armsUp = true;
+            } else hr = [tw + 4, torsoTop + 2];
+            break;
+        case "type":
+        case "sitDesk":
+            if (!front) {
+                const tap = pose === "type" ? 1.6 : 0;
+                hl = [-8, torsoTop - 5 - Math.abs(Math.sin(t * 19)) * tap];
+                hr = [10, torsoTop - 5 - Math.abs(Math.sin(t * 17 + 1)) * tap];
+                armsForward = true;
+            } else {
+                hl = [-4, torsoBot - 3];
+                hr = [6, torsoBot - 3];
+            }
+            break;
+        case "sit":
+            hl = [-6, torsoBot - 2];
+            hr = [6, torsoBot - 2];
+            break;
+        case "read":
+            hl = [-3, torsoTop + 9];
+            hr = [5, torsoTop + 9];
+            break;
+        case "drink":
+            hr = front ? [3 + T, headY + 7] : [tw + 1, torsoTop + 4];
+            break;
+        case "water":
+            if (!front) {
+                hr = [tw + 3, torsoTop - 4];
+                armsUp = true;
+            } else hr = [tw + 5, torsoTop + 7];
+            break;
+        case "crouch":
+            hl = [-6, -4];
+            hr = [7, -4];
+            break;
+    }
+    if (st.talking && !armsUp && !armsForward && pose !== "walk") {
+        hr = seated ? [tw + 4, torsoTop + 1 + Math.sin(t * 6) * 3] : [tw + 5, torsoTop + 3 + Math.sin(t * 6) * 4];
+    }
+
+    const shoulderL = [-(tw - 1), torsoTop + 4];
+    const shoulderR = [tw - 1, torsoTop + 4];
+    const arm = (s, h) => {
+        if (!h) return;
+        c.strokeStyle = sleeve;
+        c.lineWidth = 4.6;
+        line(c, s[0], s[1], h[0], h[1]);
+        c.fillStyle = look.skin;
+        circle(c, h[0], h[1], 2.6);
+        c.fill();
+    };
+
+    const legs = () => {
+        c.fillStyle = look.pants;
+        if (seated) {
+            if (!front) return;
+            // The knees toward the viewer.
+            c.fillRect(-6 + T * 0.4, hipY - 2, 5, 8);
+            c.fillRect(2 + T * 0.4, hipY - 2, 5, 8);
+            c.fillStyle = look.shoes;
+            ell(c, -3.5 + T * 0.4, hipY + 6, 3.2, 2.2);
+            c.fill();
+            ell(c, 4.5 + T * 0.4, hipY + 6, 3.2, 2.2);
+            c.fill();
+            return;
+        }
+        if (pose === "crouch") {
+            c.fillRect(-7, hipY, 5, -hipY - 2);
+            c.fillRect(2, hipY, 5, -hipY - 2);
+            c.fillStyle = look.shoes;
+            ell(c, -4.5, -1.6, 3.4, 2.2);
+            c.fill();
+            ell(c, 4.5, -1.6, 3.4, 2.2);
+            c.fill();
+            return;
+        }
+        const ph = pose === "walk" ? st.walk : pose === "dance" ? t * 7 : 0;
+        const l1 = ph ? Math.max(0, Math.sin(ph)) * 3 : 0;
+        const l2 = ph ? Math.max(0, -Math.sin(ph)) * 3 : 0;
+        // The stride also moves the feet sideways a little: walking along a diagonal.
+        const s1 = ph ? Math.sin(ph) * 1.5 : 0;
+        c.fillRect(-7 + s1, hipY, 5, -hipY - 2 - l1);
+        c.fillRect(2 - s1, hipY, 5, -hipY - 2 - l2);
+        c.fillStyle = look.shoes;
+        ell(c, -4.5 + s1 + (front ? 1 : 0), -1.6 - l1, 3.4, 2.2);
+        c.fill();
+        ell(c, 4.5 - s1 + (front ? 1 : 0), -1.6 - l2, 3.4, 2.2);
+        c.fill();
+    };
+
+    const torso = () => {
+        c.fillStyle = look.shirt;
+        rr(c, -tw, torsoTop, tw * 2, torsoBot - torsoTop + 1, 6);
+        c.fill();
+        // The far side in shade.
+        c.fillStyle = "rgba(0,0,0,.12)";
+        rr(c, front ? tw - 4.5 : -tw + 0.5, torsoTop + 2, 4, torsoBot - torsoTop - 3, 2);
+        c.fill();
+        c.fillStyle = look.pants;
+        c.fillRect(-tw + 0.5, torsoBot - 3, tw * 2 - 1, 3.5);
+        if (front) {
+            const cx = T * 0.45;
+            c.fillStyle = shade(look.shirt, 0.25);
+            c.beginPath();
+            c.moveTo(cx - 4.5, torsoTop + 0.5);
+            c.lineTo(cx, torsoTop + 4.5);
+            c.lineTo(cx + 4.5, torsoTop + 0.5);
+            c.closePath();
+            c.fill();
+            if (look.tie) {
+                c.fillStyle = look.tie;
+                c.beginPath();
+                c.moveTo(cx - 1.6, torsoTop + 3);
+                c.lineTo(cx + 1.6, torsoTop + 3);
+                c.lineTo(cx + 2.2, torsoTop + 11);
+                c.lineTo(cx, torsoTop + 13);
+                c.lineTo(cx - 2.2, torsoTop + 11);
+                c.closePath();
+                c.fill();
+            }
+        }
+        if (look.badge) {
+            const bx = front ? -4 + T * 0.3 : 0;
+            const by = torsoTop + (front ? 8 : 7);
+            c.fillStyle = "#fff";
+            circle(c, bx, by, 4.4);
+            c.fill();
+            c.fillStyle = look.badge.color;
+            circle(c, bx, by, 3.4);
+            c.fill();
+            c.save();
+            c.translate(bx, by + 0.3);
+            if (flip) c.scale(-1, 1);
+            c.fillStyle = "#fff";
+            c.font = "bold 5.5px system-ui, sans-serif";
+            c.textAlign = "center";
+            c.textBaseline = "middle";
+            c.fillText(look.badge.letter, 0, 0);
+            c.restore();
+        }
+    };
+
+    const head = () => {
+        c.fillStyle = look.skin;
+        // Only the near ear shows in a 3/4 view.
+        circle(c, -R - 0.3, headY + 2, 2.6);
+        c.fill();
+        circle(c, 0, headY, R);
+        c.fill();
+        c.fillStyle = "rgba(0,0,0,.08)";
+        ell(c, 0, headY + R - 1, 5, 1.6);
+        c.fill();
+    };
+
+    const face = () => {
+        if (!front) return;
+        const ey = headY + 2;
+        c.strokeStyle = "#3b2a20";
+        c.fillStyle = "#2b2220";
+        c.lineWidth = 1.3;
+        for (const x of [-4 + T, 4 + T]) {
+            if (st.asleep) {
+                c.beginPath();
+                c.arc(x, ey - 0.6, 1.8, 0.15 * Math.PI, 0.85 * Math.PI);
+                c.stroke();
+            } else if (st.happy) {
+                c.beginPath();
+                c.arc(x, ey + 1, 1.9, 1.15 * Math.PI, 1.85 * Math.PI);
+                c.stroke();
+            } else if (st.blink) {
+                line(c, x - 1.7, ey, x + 1.7, ey);
+            } else {
+                ell(c, x, ey, 1.6, 2.2);
+                c.fill();
+                c.fillStyle = "#fff";
+                circle(c, x + 0.6, ey - 0.8, 0.6);
+                c.fill();
+                c.fillStyle = "#2b2220";
+            }
+        }
+        c.fillStyle = "rgba(255,110,110,.32)";
+        for (const x of [-6.6 + T, 6.4 + T * 0.5]) {
+            circle(c, x, headY + 5.6, 2.2);
+            c.fill();
+        }
+        const mx = T, my = headY + 6.6;
+        if (st.talking) {
+            c.fillStyle = "#7a3b3b";
+            ell(c, mx, my, 2, 0.8 + Math.abs(Math.sin(t * 13)) * 1.6);
+            c.fill();
+        } else if (st.asleep) {
+            c.fillStyle = "#7a3b3b";
+            circle(c, mx, my + 0.3, 0.9);
+            c.fill();
+        } else {
+            c.strokeStyle = "#7a3b3b";
+            c.lineWidth = 1.1;
+            c.beginPath();
+            c.arc(mx, my - 1.4, st.happy ? 2.8 : 2.2, 0.18 * Math.PI, 0.82 * Math.PI);
+            c.stroke();
+        }
+        if (look.glasses) {
+            c.strokeStyle = "#2d2d35";
+            c.lineWidth = 1;
+            circle(c, -4 + T, ey, 3.1);
+            c.stroke();
+            circle(c, 4 + T, ey, 3);
+            c.stroke();
+            line(c, -0.9 + T, ey - 0.4, 0.9 + T, ey - 0.4);
+            line(c, -7.1 + T, ey - 0.6, -R + 0.5, ey - 1);
+        }
+    };
+
+    const hairColor = look.hair;
+    const hairBack = () => {
+        c.fillStyle = hairColor;
+        const s = look.hairStyle;
+        if (s === 6) {
+            circle(c, 0, headY - 2, R * 1.3);
+            c.fill();
+        }
+        if (!front) return;
+        if (s === 2) {
+            rr(c, -R - 1.8, headY - 3, R * 2 + 3.6, R + 2, 5);
+            c.fill();
+        } else if (s === 3) {
+            rr(c, -R - 2, headY - 3, R * 2 + 4, R * 2, 6);
+            c.fill();
+        } else if (s === 4) {
+            // A ponytail peeking out behind the head.
+            ell(c, -R - 1.5, headY + 4, 3.2, 7.5, 0.3);
+            c.fill();
+        }
+        if (s === 5) {
+            circle(c, -1, headY - R - 1.5, 5.2);
+            c.fill();
+        }
+    };
+
+    const spikes = () => {
+        c.fillStyle = hairColor;
+        c.beginPath();
+        for (let i = 0; i < 5; i++) {
+            const a = Math.PI + 0.35 + i * 0.6;
+            const bx = Math.cos(a) * (R + 0.5), by = headY + Math.sin(a) * (R + 0.5);
+            const tx = Math.cos(a) * (R + 5), ty = headY + Math.sin(a) * (R + 5);
+            c.moveTo(bx - 3 * Math.sin(a), by + 3 * Math.cos(a));
+            c.lineTo(tx, ty);
+            c.lineTo(bx + 3 * Math.sin(a), by - 3 * Math.cos(a));
+        }
+        c.fill();
+    };
+
+    const hairFront = () => {
+        const s = look.hairStyle;
+        c.fillStyle = hairColor;
+        if (!front) {
+            circle(c, 0, headY - 0.5, R + 0.9);
+            c.fill();
+            if (s === 3) {
+                rr(c, -R - 1, headY, R * 2 + 2, R * 1.8, 6);
+                c.fill();
+            } else if (s === 2) {
+                rr(c, -R - 1.2, headY, R * 2 + 2.4, R * 0.85, 5);
+                c.fill();
+            } else if (s === 4) {
+                rr(c, -3, headY + 2, 6, R * 1.4, 3);
+                c.fill();
+                c.fillStyle = shade(hairColor, 0.3);
+                c.fillRect(-3, headY + 2, 6, 2);
+            } else if (s === 5) {
+                circle(c, 0, headY - R + 1, 5.3);
+                c.fill();
+            } else if (s === 6) {
+                circle(c, 0, headY - 1.5, R * 1.3);
+                c.fill();
+            }
+            if (s === 1) spikes();
+            c.fillStyle = "rgba(255,255,255,.12)";
+            ell(c, -3, headY - 6, 4, 2.2, -0.4);
+            c.fill();
+            return;
+        }
+        c.save();
+        c.translate(T * 0.35, 0);
+        const low = s === 2 ? 0.12 : s === 3 ? 0.4 : 0.32;
+        c.beginPath();
+        c.moveTo(-R - 0.9, headY + 1);
+        c.arc(0, headY, R + 0.9, Math.PI, 0);
+        c.lineTo(R + 0.9, headY + 1);
+        if (s === 3) {
+            c.quadraticCurveTo(R * 0.4, headY - R * 0.4, T * 0.5, headY - R * 0.75);
+            c.quadraticCurveTo(-R * 0.4, headY - R * 0.4, -R - 0.9, headY + 1);
+        } else {
+            c.quadraticCurveTo(R * 0.55, headY - R * (low + 0.25), T * 0.6, headY - R * low);
+            c.quadraticCurveTo(-R * 0.45, headY - R * (low + 0.3), -R - 0.9, headY + 1);
+        }
+        c.closePath();
+        c.fill();
+        if (s === 2 || s === 3) {
+            const len = s === 3 ? R * 1.6 : R * 0.95;
+            rr(c, -R - 1.8, headY - 3, 4.6, len, 2.3);
+            c.fill();
+            rr(c, R - 2.8, headY - 3, 4.6, len * 0.8, 2.3);
+            c.fill();
+        }
+        if (s === 1) spikes();
+        if (s === 6) {
+            for (let a = -0.85; a <= 0.86; a += 0.34) {
+                circle(c, a * R, headY - R * 0.72 + Math.abs(a) * R * 0.38, R * 0.42);
+                c.fill();
+            }
+        }
+        if (s === 7) {
+            ell(c, R * 0.3, headY - R - 0.5, R * 0.62, R * 0.36, -0.35);
+            c.fill();
+        }
+        c.fillStyle = "rgba(255,255,255,.14)";
+        ell(c, -3, headY - R * 0.72, 3.6, 1.6, -0.35);
+        c.fill();
+        c.restore();
+    };
+
+    // What the hand holds, in front of the body: hidden from behind unless the arms are up.
+    const held = () => {
+        if (!st.item || !hr || (!front && !armsUp)) return;
+        drawItem(c, st.item, hr[0], hr[1], t);
+    };
+
+    // ---- The order of the parts, from the back to the front ----
+    if (!front) {
+        if (armsForward) {
+            arm(shoulderL, hl);
+            arm(shoulderR, hr);
+        }
+        legs();
+        if (!armsForward && !armsUp) {
+            arm(shoulderL, hl);
+            arm(shoulderR, hr);
+        }
+        torso();
+        head();
+        hairBack();
+        hairFront();
+        if (armsUp) {
+            arm(shoulderL, hl);
+            arm(shoulderR, hr);
+            held();
+        }
+        return;
+    }
+    hairBack();
+    if (!seated) legs();
+    torso();
+    if (seated) legs();
+    if (!armsUp) {
+        arm(shoulderL, hl);
+        if (pose !== "drink") arm(shoulderR, hr);
+    }
+    head();
+    face();
+    hairFront();
+    if (armsUp) {
+        arm(shoulderL, hl);
+        arm(shoulderR, hr);
+    }
+    if (pose === "drink") arm(shoulderR, hr);
+    if (pose === "read" && st.item === "book") drawItem(c, "book", 1, torsoTop + 7, t);
+    else held();
+}
+
+/** Something held, drawn at the hand (x, y): a cup of coffee, a book, an apple, a watering can. */
+export function drawItem(c, item, x, y, t) {
+    switch (item) {
+        case "cup":
+            c.fillStyle = "#fdfdfd";
+            rr(c, x - 3, y - 7, 6.5, 7.5, 1.6);
+            c.fill();
+            c.strokeStyle = "#c7c2ba";
+            c.lineWidth = 1;
+            c.stroke();
+            c.beginPath();
+            c.arc(x + 3.6, y - 3.4, 1.8, -Math.PI / 2, Math.PI / 2);
+            c.stroke();
+            c.fillStyle = "#6f4e37";
+            ell(c, x + 0.25, y - 6.4, 2.6, 0.9);
+            c.fill();
+            break;
+        case "book":
+            c.fillStyle = "#f4f1ea";
+            c.fillRect(x - 6, y - 5, 12, 8);
+            c.fillStyle = "#3a86ff";
+            c.fillRect(x - 6.5, y - 5.5, 6, 9);
+            c.fillStyle = "#e76f51";
+            c.fillRect(x + 0.5, y - 5.5, 6, 9);
+            c.strokeStyle = "rgba(0,0,0,.25)";
+            c.lineWidth = 0.8;
+            line(c, x, y - 5.5, x, y + 3.5);
+            break;
+        case "can": {
+            c.save();
+            c.translate(x, y);
+            c.rotate(Math.sin(t * 3) * 0.1 + 0.35);
+            c.fillStyle = "#52b788";
+            rr(c, -1, -5, 10, 8, 2);
+            c.fill();
+            c.strokeStyle = "#40916c";
+            c.lineWidth = 1.6;
+            line(c, 8, -2, 14, -7);
+            c.beginPath();
+            c.arc(4, -5, 3, Math.PI, 0);
+            c.stroke();
+            c.restore();
+            break;
+        }
+        case "apple":
+            c.fillStyle = "#e63946";
+            circle(c, x, y - 3, 3.4);
+            c.fill();
+            c.fillStyle = "#2d6a4f";
+            ell(c, x + 1.5, y - 7, 1.6, 0.9, -0.5);
+            c.fill();
+            break;
+    }
+}

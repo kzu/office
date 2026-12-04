@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
+using CodeAlta.Agent;
 using CodeAlta.Plugins.Abstractions;
 using XenoAtom.CommandLine;
 // XenoAtom.CommandLine has a Command too: these two lines keep Command.Shell and name the other one.
@@ -14,7 +15,7 @@ using AltaCommand = XenoAtom.CommandLine.Command;
 // agent or the user can see or do goes through this model, so it stays the single source the canvas, `alta office` and `alta canvas show`
 // read. The desks are the places sessions will take: each has a stable id and the point where its chair stands.
 [Plugin("office", DisplayName = "Office", Description = "Your agents as people working in an office: a canvas that draws the sessions of a space at their desks.",
-    Icon = "building-2", Color = "#d97706", Version = "0.1.0", Author = "Daniel Cazzulino", Tags = ["canvas", "agents", "office"],
+    Icon = "building-2", Color = "#d97706", Version = "0.1.0", Author = "Nicolas Cazzulino", Tags = ["canvas", "agents", "office"],
     Frontends = PluginFrontends.Desktop)]
 public sealed class OfficePlugin : PluginBase
 {
@@ -43,6 +44,9 @@ public sealed class OfficePlugin : PluginBase
                 canvas.Rpc.Stream<WatchOffice, OfficeSnapshot>("office.watch", (_, cancellationToken) => _state.WatchAsync(cancellationToken));
                 canvas.Rpc.Handle<GetHiring, HiringOptions>("office.hiring", (_, cancellationToken) => ReadHiringOptionsAsync(cancellationToken));
                 canvas.Rpc.Handle<HireRequest, OfficeEmployee>("office.hire", (request, cancellationToken) => HireAsync(request, cancellationToken));
+                canvas.Rpc.Handle<ChatRequest, ChatView>("office.chat.read", (request, cancellationToken) => ReadChatAsync(request.SessionId, cancellationToken));
+                canvas.Rpc.Handle<ChatSendRequest, ChatView>("office.chat.send", (request, cancellationToken) => SendChatAsync(request, cancellationToken));
+                canvas.Rpc.Handle<ChatRequest, bool>("office.chat.seen", (request, _) => ValueTask.FromResult(request.SessionId is { } id && _state.Seen(id)));
 
                 var view = PluginCanvasView.Html("<p class=\"alta-muted\">Opening the office…</p>") with { Script = PluginScript.File("ui/office.js"), Title = "Office" };
                 return ValueTask.FromResult(view);
@@ -63,6 +67,27 @@ public sealed class OfficePlugin : PluginBase
             await Services.Canvases.OpenAsync(CanvasId, cancellationToken: cancellationToken);
             return PluginCommandResult.Handled;
         }) with { Label = "Office: open" };
+    }
+
+    // Which employees work, from the events of their chats, whether their panel is open or not: an event of a run (a message, a tool,
+    // its text coming) says it works, and the chat going idle that its turn ended, which leaves an answer to read. Cheap: a lookup in
+    // the staff for each event, and the office is sent again only when that changes.
+    public override ValueTask OnAgentEventAsync(PluginAgentEventContext context, CancellationToken cancellationToken = default)
+    {
+        switch (context.Event)
+        {
+            case AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Idle } idle:
+                _state.SetBusy(idle.SessionId, false, turnEnded: true);
+                break;
+            case AgentSessionUpdateEvent { Kind: AgentSessionUpdateKind.Shutdown } shutdown:
+                _state.SetBusy(shutdown.SessionId, false, turnEnded: false);
+                break;
+            case AgentActivityEvent or AgentContentDeltaEvent or AgentContentCompletedEvent:
+                _state.SetBusy(context.Event.SessionId, true, turnEnded: false);
+                break;
+        }
+
+        return ValueTask.CompletedTask;
     }
 
     // The chat of an employee is told who it is and the projects it works on, with each prompt: its history can stay empty.
@@ -259,10 +284,62 @@ public sealed class OfficePlugin : PluginBase
         return employee;
     }
 
-    // Runs an `alta` command: its exit code and its records.
-    private async ValueTask<(int ExitCode, List<JsonElement> Records)> AltaAsync(IReadOnlyList<string> args, CancellationToken cancellationToken, bool onBehalfOfUser = false)
+    // ---- Talking to an employee ---------------------------------------------------------------------------------------------------
+    // The boss talks to an employee in the office: what was said in its chat, and a prompt sent to it as the user's own.
+
+    private const string DelegatedHeader = "[CodeAlta delegated-agent message]";
+
+    private OfficeEmployee Employee(string? sessionId)
+        => sessionId is not null && _state.EmployeeOf(sessionId) is { } employee
+            ? employee
+            : throw new PluginRpcException("unknown_employee", "This chat is not the chat of an employee of the office.");
+
+    // The messages of the chat (the boss's, the employee's, and the summaries its sub-agents sent it), and whether it is working.
+    private async ValueTask<ChatView> ReadChatAsync(string? sessionId, CancellationToken cancellationToken)
     {
-        var result = await Services.Alta.InvokeAsync(args, options: new PluginAltaInvocationOptions { OnBehalfOfUser = onBehalfOfUser }, cancellationToken: cancellationToken);
+        var employee = Employee(sessionId);
+        var (_, events) = await AltaAsync(["session", "events", employee.SessionId, "--kind", "user.message,assistant.message",
+            "--fields", "sequenceNumber,timestamp,kind,content", "--limit", "500"], cancellationToken);
+        var messages = new List<ChatMessage>();
+        foreach (var record in events.Where(record => Text(record, "type") == "alta.session.event"))
+        {
+            var text = record.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array
+                ? string.Concat(content.EnumerateArray().Select(part => Text(part, "text"))).Trim()
+                : "";
+            if (text.Length == 0) continue;
+            var role = Text(record, "kind") == "assistant.message" ? "employee" : text.StartsWith(DelegatedHeader, StringComparison.Ordinal) ? "subagent" : "boss";
+            var sequence = record.TryGetProperty("sequenceNumber", out var number) && number.TryGetInt64(out var value) ? value : messages.Count;
+            DateTimeOffset? at = record.TryGetProperty("timestamp", out var stamp) && stamp.TryGetDateTimeOffset(out var time) ? time : null;
+            messages.Add(new ChatMessage(sequence, role, text, at));
+        }
+
+        var (_, status) = await AltaAsync(["session", "status", employee.SessionId], cancellationToken);
+        var running = status.Any(record => record.TryGetProperty("isRunning", out var flag) && flag.ValueKind == JsonValueKind.True
+            || record.TryGetProperty("queuedPromptCount", out var queued) && queued.TryGetInt32(out var count) && count > 0);
+        return new ChatView(messages, running);
+    }
+
+    // A prompt from the boss, recorded as the user's own; queued when the employee is still working on the previous one.
+    private async ValueTask<ChatView> SendChatAsync(ChatSendRequest request, CancellationToken cancellationToken)
+    {
+        var employee = Employee(request.SessionId);
+        var text = request.Text?.Trim() ?? "";
+        if (text.Length == 0) throw new PluginRpcException("empty_message", "Write something to send.");
+        var (exitCode, records) = await AltaAsync(["session", "send", employee.SessionId, "--stdin", "--queue-if-busy"], cancellationToken, onBehalfOfUser: true, stdin: text);
+        if (exitCode != 0)
+        {
+            var message = records.Select(record => Text(record, "message")).FirstOrDefault(line => line is not null) ?? "The message was not sent.";
+            throw new PluginRpcException("send_failed", message);
+        }
+
+        return await ReadChatAsync(employee.SessionId, cancellationToken);
+    }
+
+    // Runs an `alta` command: its exit code and its records.
+    private async ValueTask<(int ExitCode, List<JsonElement> Records)> AltaAsync(IReadOnlyList<string> args, CancellationToken cancellationToken,
+        bool onBehalfOfUser = false, string? stdin = null)
+    {
+        var result = await Services.Alta.InvokeAsync(args, stdin, new PluginAltaInvocationOptions { OnBehalfOfUser = onBehalfOfUser }, cancellationToken);
         var records = new List<JsonElement>();
         foreach (var line in result.TranscriptJsonl.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
@@ -287,6 +364,16 @@ public sealed class OfficePlugin : PluginBase
 
     public sealed record GetHiring;
 
+    public sealed record ChatRequest(string? SessionId);
+
+    public sealed record ChatSendRequest(string? SessionId, string? Text);
+
+    /// <summary>The chat of an employee: its messages, and whether the employee is working on a prompt.</summary>
+    public sealed record ChatView(IReadOnlyList<ChatMessage> Messages, bool Running);
+
+    /// <summary>A message: <paramref name="Role"/> is <c>boss</c>, <c>employee</c> or <c>subagent</c> (a summary a sub-agent sent).</summary>
+    public sealed record ChatMessage(long Sequence, string Role, string Text, DateTimeOffset? At);
+
     /// <summary>What the hiring form offers: the providers configured in CodeAlta and their models.</summary>
     public sealed record HiringOptions(IReadOnlyList<HiringProvider> Providers, HiringChoice? Preferred, IReadOnlyList<OfficeProject> Projects);
 
@@ -307,8 +394,12 @@ public sealed class OfficePlugin : PluginBase
     /// </summary>
     public sealed record HireRequest(string? Name, string? Provider, string? Model, string? Effort, IReadOnlyList<string>? ProjectIds);
 
-    /// <summary>What the canvas draws: the layout, who sits where, and the revision that changes with them.</summary>
-    public sealed record OfficeSnapshot(int Revision, OfficeLayout Layout, IReadOnlyList<OfficeEmployee> Staff);
+    /// <summary>
+    /// What the canvas draws: the layout, who sits where, and the revision that changes with them; which employees work
+    /// (<paramref name="Busy"/>) and which have an answer not read yet (<paramref name="Unread"/>), by session id, which change
+    /// without a new revision.
+    /// </summary>
+    public sealed record OfficeSnapshot(int Revision, OfficeLayout Layout, IReadOnlyList<OfficeEmployee> Staff, IReadOnlyList<string> Busy, IReadOnlyList<string> Unread);
 
     // The state of the office, and the streams that follow it: the layout and the staff.
     private sealed class OfficeState(OfficeLayout layout)
@@ -317,6 +408,8 @@ public sealed class OfficePlugin : PluginBase
         private readonly List<Channel<OfficeSnapshot>> _watchers = [];
         private readonly OfficeLayout _layout = layout;
         private List<OfficeEmployee> _staff = [];
+        private readonly HashSet<string> _busy = [];
+        private readonly HashSet<string> _unread = [];
         private int _revision = 1;
 
         public void Load(List<OfficeEmployee> staff)
@@ -335,7 +428,31 @@ public sealed class OfficePlugin : PluginBase
 
         public OfficeSnapshot Read()
         {
-            lock (_gate) return new OfficeSnapshot(_revision, _layout, _staff.ToList());
+            lock (_gate) return Snapshot();
+        }
+
+        // An employee starts or stops working; one that stops at the end of a turn has an answer to read.
+        public void SetBusy(string? sessionId, bool busy, bool turnEnded)
+        {
+            if (sessionId is null) return;
+            lock (_gate)
+            {
+                if (!_staff.Exists(employee => employee.SessionId == sessionId)) return;
+                if (!(busy ? _busy.Add(sessionId) : _busy.Remove(sessionId))) return;
+                if (!busy && turnEnded) _unread.Add(sessionId);
+                Publish();
+            }
+        }
+
+        // The boss opened the chat of an employee in the office: its answer is read.
+        public bool Seen(string sessionId)
+        {
+            lock (_gate)
+            {
+                if (!_unread.Remove(sessionId)) return false;
+                Publish();
+                return true;
+            }
         }
 
         public string? FreeDesk()
@@ -360,6 +477,8 @@ public sealed class OfficePlugin : PluginBase
             lock (_gate)
             {
                 _staff = _staff.Where(other => other.SessionId != employee.SessionId).ToList();
+                _busy.Remove(employee.SessionId);
+                _unread.Remove(employee.SessionId);
                 _revision++;
                 Publish();
             }
@@ -383,9 +502,11 @@ public sealed class OfficePlugin : PluginBase
         // Sends the office as it is now to every watcher; called under the lock.
         private void Publish()
         {
-            var snapshot = new OfficeSnapshot(_revision, _layout, _staff.ToList());
+            var snapshot = Snapshot();
             foreach (var watcher in _watchers) watcher.Writer.TryWrite(snapshot);
         }
+
+        private OfficeSnapshot Snapshot() => new(_revision, _layout, _staff.ToList(), _busy.ToList(), _unread.ToList());
 
         // The desks of the staff, in the order of the layout; the lead's desk is the user's.
         private string? FreeDeskLocked() => _layout.Desks.Select(desk => desk.Id).FirstOrDefault(id => id != "desk-lead" && IsFree(id));
@@ -424,7 +545,7 @@ public sealed class OfficePlugin : PluginBase
             lock (_gate)
             {
                 _watchers.Add(channel);
-                channel.Writer.TryWrite(new OfficeSnapshot(_revision, _layout, _staff.ToList()));
+                channel.Writer.TryWrite(Snapshot());
             }
 
             try
@@ -526,10 +647,17 @@ internal static class OfficeLayouts
             new("open-plant-2", "plant", 13.2, 9.2, 0.6, 0.6),
             new("open-cooler", "water-cooler", 12.6, 3.4, 0.5, 0.5),
             new("open-printer", "printer", 12.3, 5.6, 0.9, 0.7, "w"),
+            // On the back walls, between the windows: a clock, framed pictures and a poster.
+            new("open-clock", "wall-clock", 3.2, 0.06, 0.6, 0.04),
+            new("open-frame-1", "frame", 6.2, 0.06, 0.6, 0.04),
+            new("open-frame-2", "frame", 9.25, 0.06, 0.55, 0.04),
+            new("open-poster", "poster", 0.06, 3.15, 0.04, 0.7, "e"),
+            new("open-frame-3", "frame", 0.06, 6.2, 0.04, 0.6, "e"),
 
             // Meeting room
             new("meeting-table", "meeting-table", 16, 2, 4, 2),
             new("meeting-board", "whiteboard", 16.5, 0.08, 3, 0.1),
+            new("meeting-tv", "tv", 19.9, 0.06, 1.6, 0.04),
             new("meeting-plant", "plant", 21.2, 5.2, 0.6, 0.6),
 
             // Lead's office
@@ -537,8 +665,12 @@ internal static class OfficeLayouts
             new("lead-rug", "rug", 16.6, 7.0, 3.8, 2.6),
             new("lead-sofa", "sofa", 20.9, 6.8, 0.9, 2.2, "w"),
             new("lead-plant", "plant", 14.3, 9.2, 0.6, 0.6),
+            new("lead-lamp", "floor-lamp", 21.3, 9.3, 0.4, 0.4),
 
             // Kitchen
+            new("kitchen-rug", "rug", 2.5, 10.9, 3.2, 3.4),
+            new("kitchen-clock", "wall-clock", 0.06, 10.15, 0.04, 0.5, "e"),
+            new("kitchen-lamp", "floor-lamp", 7.45, 15.35, 0.4, 0.4),
             new("kitchen-counter", "counter", 0.08, 10.8, 0.75, 3.6, "e"),
             new("kitchen-coffee", "coffee-machine", 0.18, 11.1, 0.5, 0.45, "e"),
             new("kitchen-fridge", "fridge", 0.08, 14.6, 0.85, 0.95, "e"),
@@ -551,9 +683,14 @@ internal static class OfficeLayouts
             new("lobby-reception", "reception", 14.5, 12, 3, 0.9),
             new("lobby-sofa", "sofa", 9.2, 14.9, 2.4, 0.9, "n"),
             new("lobby-table", "coffee-table", 9.6, 13.4, 1.6, 0.8),
+            new("lobby-lamp", "floor-lamp", 11.75, 15.3, 0.4, 0.4),
             new("lobby-plant-1", "plant", 8.3, 15.3, 0.5, 0.5),
             new("lobby-plant-2", "plant", 21.3, 15.3, 0.5, 0.5),
             new("lobby-plant-3", "plant", 21.3, 10.3, 0.5, 0.5),
+            new("lobby-vacuum-dock", "vacuum-dock", 20.3, 10.12, 0.45, 0.25),
+
+            // The cat's bed, in a quiet corner of the kitchen.
+            new("kitchen-pet-bed", "pet-bed", 6.5, 11.3, 0.7, 0.55),
         };
 
         // The chairs of the meeting room and of the kitchen table.

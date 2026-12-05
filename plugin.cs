@@ -56,7 +56,7 @@ public sealed class OfficePlugin : PluginBase
                 canvas.Rpc.Handle<HireRequest, OfficeEmployee>("office.hire", (request, cancellationToken) => HireAsync(request, cancellationToken));
                 canvas.Rpc.Handle<JobRequest, OfficeEmployee>("office.job", (request, cancellationToken) => SetJobAsync(request.SessionId ?? "", request.Text, request.ReadsHandbook, cancellationToken));
                 canvas.Rpc.Handle<GetHandbook, OfficeHandbook>("office.handbook.read", (_, _) => ValueTask.FromResult(new OfficeHandbook(_handbook)));
-                canvas.Rpc.Handle<OfficeHandbook, OfficeHandbook>("office.handbook.save", (request, cancellationToken) => SaveHandbookAsync(request.Text, cancellationToken));
+                canvas.Rpc.Handle<HandbookRequest, OfficeHandbook>("office.handbook.save", (request, cancellationToken) => SaveHandbookAsync(request.Text, request.ApplyToAll, cancellationToken));
                 canvas.Rpc.Handle<UpdateRequest, OfficeEmployee>("office.update", (request, cancellationToken) => UpdateAsync(request, cancellationToken));
                 canvas.Rpc.Handle<ChatRequest, OfficeEmployee>("office.fire", async (request, cancellationToken) => await FireAsync(Employee(request.SessionId).SessionId, cancellationToken));
                 canvas.Rpc.Handle<ChatRequest, ChatView>("office.chat.read", (request, cancellationToken) => ReadChatAsync(request.SessionId, cancellationToken));
@@ -580,12 +580,15 @@ public sealed class OfficePlugin : PluginBase
     }
 
     // The boss rewrites the employee handbook (empty removes it): the employees who read it get the new one with their next prompt.
-    private async ValueTask<OfficeHandbook> SaveHandbookAsync(string? text, CancellationToken cancellationToken)
+    // `applyToAll` ticks "Leer Manual del Empleado" for every employee of the office, whatever each one had.
+    private async ValueTask<OfficeHandbook> SaveHandbookAsync(string? text, bool applyToAll, CancellationToken cancellationToken)
     {
         var handbook = string.IsNullOrWhiteSpace(text) ? null : text.Trim();
         if (handbook?.Length > MaxHandbook) throw new PluginRpcException("invalid_handbook", $"The employee handbook has {MaxHandbook} characters at most.");
         await Services.State.WriteJsonAsync(PluginStateScope.User, HandbookKey, new OfficeHandbook(handbook), cancellationToken);
         _handbook = handbook;
+        if (applyToAll && _state.AllReadHandbook())
+            await Services.State.WriteJsonAsync(PluginStateScope.User, StaffKey, _state.Read().Staff, cancellationToken);
         return new OfficeHandbook(handbook);
     }
 
@@ -732,6 +735,9 @@ public sealed class OfficePlugin : PluginBase
 
     /// <summary>The employee handbook: one text for all the employees; null when none is written.</summary>
     public sealed record OfficeHandbook(string? Text);
+
+    /// <summary>A new employee handbook (empty removes it), and whether every employee of the office reads it from now on.</summary>
+    public sealed record HandbookRequest(string? Text, bool ApplyToAll = false);
 
     /// <summary>The chat of an employee: its messages, and whether the employee is working on a prompt.</summary>
     public sealed record ChatView(IReadOnlyList<ChatMessage> Messages, bool Running);
@@ -1024,6 +1030,19 @@ public sealed class OfficePlugin : PluginBase
                 _revision++;
                 Publish();
                 return employee;
+            }
+        }
+
+        // Every employee reads the handbook from now on; false when all of them already did.
+        public bool AllReadHandbook()
+        {
+            lock (_gate)
+            {
+                if (_staff.All(employee => employee.ReadsHandbook)) return false;
+                _staff = [.. _staff.Select(employee => employee with { ReadsHandbook = true })];
+                _revision++;
+                Publish();
+                return true;
             }
         }
 

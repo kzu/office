@@ -4,7 +4,8 @@
 // The plugin sends the office with `office.get` and then `office.watch`; this component draws it and handles the view: drag to pan,
 // the wheel to zoom, the walls up, cut away or down, and the room under the pointer. iso.js builds the scene, render.js draws it on a
 // canvas with the people of sim.js: the boss, whom W A S D or the arrows walk once the office has the focus, and the employees.
-// **Contratar** (hire.js) adds an employee: a chat of CodeAlta at a free desk, who comes in by the door. A click on an employee or on
+// **Contratar** (hire.js) adds an employee: a chat of CodeAlta at a free desk, who comes in by the door; the book beside it opens the
+// employee handbook (handbook.js). A click on an employee or on
 // its desk opens a panel to talk to it in the office (chat.js); a click on a thing (the coffee machine, a plant, the cat…) makes it
 // react, and E uses what is near the boss (use.js). The plugin tells which employees work, which have an answer not read, and which
 // sub-agents they called are at work: those come in, sit at their employee's table and leave when done (subagents.js). It also
@@ -20,6 +21,7 @@ import { drawFrame, fixtureActors, personActor, prepare } from "./render.js";
 import { computeSky } from "./sky.js";
 import { drawOverlays } from "./bubbles.js";
 import HireDialog from "./hire.js";
+import HandbookDialog from "./handbook.js";
 import ChatPanel from "./chat.js";
 import { Invitation, SlideDeck } from "./slides.js";
 
@@ -41,6 +43,7 @@ export default function Office() {
     const [labels, setLabels] = useState(true);
     const [hover, setHover] = useState(null);
     const [hiring, setHiring] = useState(false);
+    const [handbookOpen, setHandbookOpen] = useState(false);
     const [talkingTo, setTalkingTo] = useState(null);   // the session id of the employee the boss talks to
     const [focused, setFocused] = useState(false);
     // Elements kept in state, not refs: the hooks that observe them start once they exist (the office opens after a first render).
@@ -294,6 +297,7 @@ export default function Office() {
                                 : focused ? "W A S D or the arrows: walk as the boss · E: use what is near" : "Click the office, then W A S D to walk as the boss"}
                 </span>
                 <${Button} size="small" variant="minimal" intent="primary" icon="new-person" onClick=${() => setHiring(true)}>Contratar<//>
+                <${Button} size="small" variant="minimal" icon="manual" title="Manual del Empleado" onClick=${() => setHandbookOpen(true)} />
                 <${ButtonGroup} variant="minimal">
                     ${WALL_MODES.map(mode => html`<${Button} key=${mode} size="small" active=${wallMode === mode} disabled=${showing} onClick=${() => setWallMode(mode)}>${WALL_LABELS[mode]}<//>`)}
                 <//>
@@ -320,6 +324,7 @@ export default function Office() {
                 onTalk=${() => sim?.talk(chatWith.sessionId, performance.now())} />`}
             </div>
             ${hiring && html`<${HireDialog} onClose=${() => setHiring(false)} onHired=${employee => openChat(employee.sessionId)} />`}
+            ${handbookOpen && html`<${HandbookDialog} onClose=${() => setHandbookOpen(false)} />`}
         </div>`;
 }
 

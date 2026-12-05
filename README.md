@@ -28,9 +28,10 @@ trust: a plugin runs inside CodeAlta with your rights.
   CodeAlta with that name on that model and opens it; with each prompt of that chat, the plugin tells it who it is, its projects,
   which it works on through sessions of each project, the handbook when it reads it, then its job description. The employee comes in
   by the front door and walks to the first free desk, with a name tag above its head. Hiring opens the talk with it.
-- **The employee handbook** (*Manual del Empleado*), opened from the hiring form, is one text for all the employees: how the office
-  works and the rules of all. Those who read it get it with each prompt, before their own job description, which wins where they
-  differ; a change counts from their next prompt.
+- **The employee handbook** (*Manual del Empleado*), opened with the book beside **Contratar** or from the hiring form, is one text
+  for all the employees: how the office works and the rules of all. Those who read it get it with each prompt, before their own job
+  description, which wins where they differ; a change counts from their next prompt. **Aplicar a todos los empleados**, when saving,
+  ticks **Leer Manual del Empleado** for every employee of the office, whatever each one had.
 - **Change the job of an employee**, and whether it reads the handbook, with the badge of its chat panel (blue when it has a job description), or with
   `alta office job <name or session id> --stdin` (`--clear` removes it; without either, it prints the current one). The next prompt
   of its chat runs with the new description: CodeAlta starts the chat again with its new instructions and keeps its history.
@@ -114,7 +115,7 @@ trust: a plugin runs inside CodeAlta with your rights.
 | `ui/walk.js` | Where people can walk (a grid blocked by walls and furniture, with the street in front of the door) and the way between two points. |
 | `ui/chat.js` | The panel to talk to an employee: its chat read every few seconds (`office.chat.read`) the messages sent as yours (`office.chat.send`), the editor of the employee's job description (`office.job`), the avatar that opens its card, the button that shows the employee's last presentation, and the button that fires the employee. |
 | `ui/hire.js` | The hiring form: name, the icon and the color of the avatar (the pickers of `ui/card.js`), the model chip (`ui/model-chip.js`), the projects, read from CodeAlta, the job description, and the tick of the employee handbook with the button that opens it. |
-| `ui/handbook.js` | The window of the employee handbook: the text for all the employees, read and saved (`office.handbook.read`, `office.handbook.save`). |
+| `ui/handbook.js` | The window of the employee handbook: the text for all the employees, read and saved (`office.handbook.read`, `office.handbook.save`), and the tick that makes every employee read it. |
 | `ui/card.js` | The card of an employee (`office.update`): the model chip, its job description, the icon and the color of its avatar; the avatar itself; and the confirmation that fires an employee (`office.fire`). |
 | `ui/iso.js` | The geometry: the isometric projection, the scene built from the layout (floors, walls with their windows and doors, furniture as boxes, and paintings on the planes of the scene where boxes are not enough), what lights or moves in it (`fixtures`), and the back-to-front sort. |
 | `ui/art.js` | The paintings of iso.js, after the art of trabajo: planks, tiles, plants, lamps, the wall clock, the screens and what they show (the slide of a presentation on the wall screen), books, posters, the kitchen's sink and microwave. |
